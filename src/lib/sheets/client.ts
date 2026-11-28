@@ -96,14 +96,14 @@ function getErrorStatus(e: unknown): number | null {
   return null
 }
 
-async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
+async function withRetry<T>(fn: () => Promise<T>, retryable: ReadonlySet<number> = RETRYABLE_STATUS): Promise<T> {
   const MAX_RETRIES = 3
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn()
     } catch (e) {
       const status = getErrorStatus(e)
-      if (attempt >= MAX_RETRIES || status === null || !RETRYABLE_STATUS.has(status)) {
+      if (attempt >= MAX_RETRIES || status === null || !retryable.has(status)) {
         throw e
       }
       const backoffMs = 1000 * 2 ** attempt + Math.random() * 250
@@ -210,6 +210,67 @@ export async function appendRowByMap(
 
   const row = headers.map((h) => valueMap[h.trim()] ?? '')
   await appendRow(tabName, row)
+}
+
+// ─── Multi-row append (bulk create) ─────────────────────────────────────────
+
+// A 429 is the only failure that guarantees Google applied nothing, so it is
+// the only one a multi-row append retries. A 500/503 can arrive AFTER the rows
+// landed; retrying that would write the whole block twice. Callers that need
+// to know what happened re-read the tab instead (see createLeadsBatch).
+const RETRYABLE_APPEND_STATUS: ReadonlySet<number> = new Set([429])
+
+// Appends N rows in ONE values.append call. Google applies a single append
+// request as a unit: either every row lands or none does.
+export async function appendRows(tabName: string, rows: string[][]): Promise<void> {
+  if (rows.length === 0) return
+  const sheets = await getSheets()
+  invalidateTabCache(tabName)
+  try {
+    await withRetry(
+      () =>
+        sheets.spreadsheets.values.append({
+          spreadsheetId: SHEET_ID!,
+          range: `${tabName}!A1`,
+          valueInputOption: 'RAW',
+          requestBody: { values: rows },
+        }),
+      RETRYABLE_APPEND_STATUS,
+    )
+    clearSheetsError()
+  } catch (e) {
+    markSheetsError(e instanceof Error ? e.message : String(e))
+    throw e
+  } finally {
+    invalidateTabCache(tabName)
+  }
+}
+
+// Multi-row version of appendRowByMap: aligns every value map to the tab's
+// actual header row and appends them all in one call.
+//
+// `knownHeaders` is row 1 as the caller already read it (a bulk create reads
+// the tab once up front) — pass it to skip a second read of the whole tab.
+// When the tab has no header row, the canonical headers go in as the first row
+// of the same append.
+export async function appendRowsByMap(
+  tabName: string,
+  valueMaps: Record<string, string>[],
+  canonicalHeaders: readonly string[],
+  knownHeaders?: readonly string[] | null,
+): Promise<void> {
+  if (valueMaps.length === 0) return
+  let headers: readonly string[] | undefined =
+    knownHeaders === undefined ? (await readTab(tabName, { fresh: true }))[0] : knownHeaders ?? undefined
+
+  const rows: string[][] = []
+  if (!headers || headers.length === 0 || headers.every((h) => !h.trim())) {
+    headers = canonicalHeaders
+    rows.push([...canonicalHeaders])
+  }
+  const cols = headers
+  for (const valueMap of valueMaps) rows.push(cols.map((h) => valueMap[h.trim()] ?? ''))
+  await appendRows(tabName, rows)
 }
 
 // Runs `fn` and falls back to `fallback` on any SheetsError, logging the reason

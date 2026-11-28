@@ -3,15 +3,37 @@
 // Both return per-item results (lead_id or a field-named error) so a partial
 // failure is visible item by item instead of aborting the whole batch —
 // today's 15 altas were 15 calls racing a ~3-min session timeout.
+//
+// POST reads Leads + Companies once, decides the whole batch in memory and
+// writes it in one append per tab (2026-11-28) — see lib/leads/create-batch.ts.
+// PATCH still updates one lead at a time.
 
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { updateLead } from '@/lib/sheets'
+import { updateLead, readLeadsSnapshot, readCompaniesSnapshot, createLeads, createCompanies } from '@/lib/sheets'
+import { isSheetsRateLimit } from '@/lib/sheets/client'
 import type { Lead } from '@/lib/types'
 import { PIPELINE_STAGES, LEAD_STATUSES } from '@/lib/vocab'
-import { createLeadFromJson } from '@/lib/leads/create'
+import { createLeadsBatch, type LeadBatchIO } from '@/lib/leads/create-batch'
 
-const MAX_ITEMS = 100
+// A create batch costs 2 Sheets reads + at most 2 writes whatever its size, so
+// the cap is about payload, not time: 500 people is ~0.5 MB each way, far
+// inside what Sheets takes in one append and what Vercel takes in one request.
+const MAX_CREATE_ITEMS = 500
+// Updates are still one read + one write per lead — keep them at 100.
+const MAX_UPDATE_ITEMS = 100
+
+// Same ceiling as the other long routes. A create batch needs a few seconds;
+// the headroom is for Sheets retry backoff and for PATCH's per-lead loop.
+export const maxDuration = 300
+
+const sheetsBatchIO: LeadBatchIO = {
+  readLeads: readLeadsSnapshot,
+  readCompanies: readCompaniesSnapshot,
+  appendCompanies: createCompanies,
+  appendLeads: createLeads,
+  isRateLimit: isSheetsRateLimit,
+}
 
 export async function POST(req: Request) {
   try {
@@ -25,26 +47,18 @@ export async function POST(req: Request) {
     if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json({ error: 'Body must be an array of leads (or { leads: [...] })' }, { status: 400 })
     }
-    if (items.length > MAX_ITEMS) {
-      return NextResponse.json({ error: `Max ${MAX_ITEMS} leads per call` }, { status: 400 })
+    if (items.length > MAX_CREATE_ITEMS) {
+      return NextResponse.json({ error: `Max ${MAX_CREATE_ITEMS} leads per call` }, { status: 400 })
     }
 
-    // Sequential on purpose: creates share the Sheets tab (dedup reads +
-    // appends), and within-batch duplicates should collide deterministically.
-    const results = []
-    for (const item of items) {
-      const r = await createLeadFromJson(item)
-      results.push(
-        r.ok
-          ? { ok: true, lead_id: r.lead.lead_id, lead: r.lead }
-          : { ok: false, error: r.error, ...(r.duplicate_of ? { duplicate_of: r.duplicate_of, lead_status: r.lead_status, do_not_contact: r.do_not_contact } : {}) },
-      )
-    }
-    const created = results.filter((r) => r.ok).length
-    return NextResponse.json(
-      { results, created, failed: results.length - created },
-      { status: created > 0 ? 201 : 400 },
-    )
+    // Items are decided in order, so duplicates inside the batch still collide
+    // deterministically: the first one is created, the later ones are reported
+    // as duplicates of it.
+    const outcome = await createLeadsBatch(items, sheetsBatchIO)
+    return NextResponse.json(outcome.body, {
+      status: outcome.status,
+      ...(outcome.retryAfterSeconds ? { headers: { 'Retry-After': String(outcome.retryAfterSeconds) } } : {}),
+    })
   } catch (err) {
     console.error('POST /api/leads/batch error:', err)
     return NextResponse.json({ error: 'Failed to create leads' }, { status: 500 })
@@ -113,8 +127,8 @@ export async function PATCH(req: Request) {
     if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json({ error: 'Body must be an array of { lead_id, changes } (or { updates: [...] })' }, { status: 400 })
     }
-    if (items.length > MAX_ITEMS) {
-      return NextResponse.json({ error: `Max ${MAX_ITEMS} updates per call` }, { status: 400 })
+    if (items.length > MAX_UPDATE_ITEMS) {
+      return NextResponse.json({ error: `Max ${MAX_UPDATE_ITEMS} updates per call` }, { status: 400 })
     }
 
     const results = []

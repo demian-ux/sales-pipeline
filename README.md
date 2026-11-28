@@ -53,9 +53,16 @@ API from a sandbox; the sections below document what that surface covers.
   New Lead/Held/Nurture/Dormant → Contacted, sets `next_followup_date`
   = sent_at + 7d. Idempotent on (email, gmail_thread_id, sent_at): replays
   return `200 { already_logged: true }`.
-- `POST /api/leads/batch` — array of leads (or `{ leads: [...] }`), max 100;
-  per-item `{ ok, lead_id | error }`. `PATCH /api/leads/batch` — array of
-  `{ lead_id, changes }` (or `{ updates: [...] }`), per-item results.
+- `POST /api/leads/batch` — array of leads (or `{ leads: [...] }`), max 500;
+  per-item `{ ok, lead_id | error }`, same order as sent. Reads Leads and
+  Companies once, decides duplicates and firms in memory, then writes the new
+  firms and the new leads in one append each — a few seconds whatever the
+  size. `201` when at least one lead was created, `400` when none was
+  (duplicates / invalid items). If a Sheets write fails: `429` + `Retry-After`
+  (quota) or `503`, still with per-item results. Run one batch at a time —
+  two at once can duplicate each other.
+  `PATCH /api/leads/batch` — array of `{ lead_id, changes }` (or
+  `{ updates: [...] }`), max 100, per-item results.
 - `PATCH /api/leads/{id}` answers `429` + `Retry-After: 60` (`retryable: true`,
   nothing written) when Google Sheets throttles (60 reads/min) — wait and retry,
   or use `PATCH /api/leads/batch` for many leads. It never 404s a real lead on a

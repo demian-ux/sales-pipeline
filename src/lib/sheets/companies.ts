@@ -1,6 +1,6 @@
 import type { Company } from '../types'
 import { mockCompanies } from '../mock-data'
-import { USE_MOCK, readTab, appendRowByMap, updateRow, rowsToObjects, withFallback, deleteRowsAt, batchUpdateCells, columnIndexToLetter } from './client'
+import { USE_MOCK, readTab, appendRowByMap, appendRowsByMap, updateRow, rowsToObjects, withFallback, deleteRowsAt, batchUpdateCells, columnIndexToLetter } from './client'
 import { sessionCache } from './cache'
 
 const TAB = 'Companies'
@@ -38,6 +38,25 @@ export async function createCompany(company: Company): Promise<void> {
     return
   }
   await appendRowByMap(TAB, companyToMap(company), COMPANY_COLUMNS)
+}
+
+// Bulk-create counterparts of getCompanies / createCompany — see the notes on
+// readLeadsSnapshot / createLeads in ./leads. The read throws instead of
+// degrading to [] (an empty list would make every firm look new and write a
+// second Companies row for each one already there).
+export async function readCompaniesSnapshot(): Promise<{ companies: Company[]; headers: string[] | null }> {
+  if (USE_MOCK) return { companies: await getCompanies(), headers: null }
+  const rows = await readTab(TAB, { fresh: true })
+  return { companies: rowsToObjects<Company>(rows), headers: rows[0] ?? null }
+}
+
+export async function createCompanies(companies: Company[], headers?: readonly string[] | null): Promise<void> {
+  if (companies.length === 0) return
+  if (USE_MOCK) {
+    sessionCache.companies.unshift(...[...companies].reverse())
+    return
+  }
+  await appendRowsByMap(TAB, companies.map(companyToMap), COMPANY_COLUMNS, headers)
 }
 
 export async function updateCompany(companyId: string, updates: Partial<Company>): Promise<boolean> {
