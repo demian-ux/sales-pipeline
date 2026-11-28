@@ -5,6 +5,8 @@ export {
   getLeadById,
   getLeadByIdStrict,
   createLead,
+  createLeads,
+  readLeadsSnapshot,
   updateLead,
   deleteLead,
   bulkDeleteLeads,
@@ -12,7 +14,7 @@ export {
   bulkAssignCampaign,
   clearLeadCampaign,
 } from './leads'
-export { getCompanies, getCompanyById, createCompany, updateCompany, findOrCreateCompanyByName, deleteCompany, mergeCompanies } from './companies'
+export { getCompanies, getCompanyById, createCompany, createCompanies, readCompaniesSnapshot, updateCompany, findOrCreateCompanyByName, deleteCompany, mergeCompanies } from './companies'
 export {
   getOpportunities,
   getOpportunitiesForLead,

@@ -4,6 +4,7 @@ import {
   USE_MOCK,
   readTab,
   appendRowByMap,
+  appendRowsByMap,
   updateRow,
   rowsToObjects,
   withFallback,
@@ -80,6 +81,33 @@ export async function createLead(lead: Lead): Promise<void> {
     return
   }
   await appendRowByMap(TAB, leadToMap(lead), LEAD_COLUMNS)
+}
+
+// ─── Bulk create (POST /api/leads/batch) ────────────────────────────────────
+
+// One fresh read of the whole tab for a bulk create: the leads to dedupe
+// against, plus the header row so the write can align columns without reading
+// the tab again. THROWS on a failed read — getLeads() degrades to [] instead,
+// which would make every person in the batch look new and switch the duplicate
+// guard off without anyone noticing.
+export async function readLeadsSnapshot(): Promise<{ leads: Lead[]; headers: string[] | null }> {
+  if (USE_MOCK) return { leads: await getLeads(), headers: null }
+  const rows = await readTab(TAB, { fresh: true })
+  return { leads: rowsToLeads(rows), headers: rows[0] ?? null }
+}
+
+// Appends N leads in ONE Sheets call (all rows land or none do). `headers` is
+// the header row from readLeadsSnapshot(); omit it to have the tab re-read.
+// The tab's read cache is invalidated before and after the write, so the next
+// getLeads() sees the new rows.
+export async function createLeads(leads: Lead[], headers?: readonly string[] | null): Promise<void> {
+  if (leads.length === 0) return
+  if (USE_MOCK) {
+    // Newest first, as N createLead() calls would leave it.
+    sessionCache.leads.unshift(...[...leads].reverse())
+    return
+  }
+  await appendRowsByMap(TAB, leads.map(leadToMap), LEAD_COLUMNS, headers)
 }
 
 // `ok` is false when the Lead row (or the tab's data) can't be found, so
