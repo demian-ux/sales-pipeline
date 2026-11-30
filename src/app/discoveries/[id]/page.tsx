@@ -6,6 +6,8 @@ import DiscoveryScoreBadge from '@/components/discoveries/DiscoveryScoreBadge'
 import FitTierBadge from '@/components/discoveries/FitTierBadge'
 import StatusUpdater from '@/components/discoveries/StatusUpdater'
 import GenerateOutreach from '@/components/discoveries/GenerateOutreach'
+import LandsOn from '@/components/discoveries/LandsOn'
+import { loadLandsOn } from '@/lib/firm-pool/reasons'
 import { IconArrowLeft, IconExternalLink, IconCheck } from '@/components/ui/icons'
 import { isGoogleNewsUrl, resolveGoogleNewsUrl } from '@/lib/discoveries/googleNewsResolver'
 import { extractDiscoveryEntities, matchEntitiesToRoster, type RosterMatch } from '@/lib/discoveries/roster-match'
@@ -149,6 +151,9 @@ export default async function DiscoveryDetailPage({ params }: { params: Promise<
   } catch (err) {
     console.warn(`[discovery/${d.id}] roster match failed: ${err instanceof Error ? err.message : err}`)
   }
+
+  // The pool firms holding a reason created from this discovery.
+  const landsOn = (await loadLandsOn(getSupabaseAdmin(), [d.id], { withTouches: true })).get(d.id) ?? []
 
   const location = [d.city, d.country].filter(Boolean).join(', ')
   const pubDate = d.date_published ? format(new Date(d.date_published), 'dd MMM yyyy') : null
@@ -371,6 +376,13 @@ export default async function DiscoveryDetailPage({ params }: { params: Promise<
 
         {/* Right — metadata */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* The pool firms this discovery gives a reason to write to */}
+          {landsOn.length > 0 && (
+            <Panel title="Cae sobre">
+              <LandsOn firms={landsOn} detailed />
+            </Panel>
+          )}
+
           {/* Roster matches — suggested attachments */}
           {rosterMatches.length > 0 && (
             <Panel title="In your roster">

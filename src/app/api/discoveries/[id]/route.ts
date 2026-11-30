@@ -1,4 +1,5 @@
-// GET single Discovery; PATCH board status (active | saved | archived), and/or
+// GET single Discovery (with lands_on: the pool firms it gives a reason to write
+// to); PATCH board status (active | saved | archived), and/or
 // work_status (unworked | benched | drafted | held | rejected | already_engaged),
 // and/or re_arm_at (the date a held row returns to the active board).
 
@@ -7,6 +8,7 @@ import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
 import { WORK_STATUSES, DISCOVERY_BOARD_STATUSES } from '@/lib/vocab'
 import { CONSUMING_STATUSES, type WorkStatus } from '@/lib/types'
 import { rejectUnknownKeys } from '@/lib/api/strict-body'
+import { loadLandsOn } from '@/lib/firm-pool/reasons'
 
 const ALLOWED_STATUS = DISCOVERY_BOARD_STATUSES
 const ALLOWED_WORK_STATUS = WORK_STATUSES
@@ -19,7 +21,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const { id } = await params
-  const { data, error } = await getSupabaseAdmin()
+  const supabase = getSupabaseAdmin()
+  const { data, error } = await supabase
     .from('discoveries')
     .select('*')
     .eq('id', id)
@@ -28,7 +31,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   if (error) {
     return Response.json({ error: error.message }, { status: 404 })
   }
-  return Response.json({ discovery: data })
+  // lands_on (2026-11-30): the pool firms holding a reason from this discovery,
+  // each with its relationship, people loaded (crm_leads) and last touch date.
+  const landsOn = (await loadLandsOn(supabase, [id], { withTouches: true })).get(id) ?? []
+  return Response.json({ discovery: { ...data, lands_on: landsOn } })
 }
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {

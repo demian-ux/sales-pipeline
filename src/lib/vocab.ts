@@ -19,6 +19,9 @@ import type {
   VerificationStatus,
   CrmRelationship,
   ReplyStatus,
+  FirmReasonKind,
+  FirmReasonStatus,
+  KeyDateKind,
 } from './types'
 
 export const PIPELINE_STAGES = ['New Lead', 'Contacted', 'Replied', 'Discovery', 'Proposal Sent', 'Negotiation', 'Won', 'Lost', 'Nurture', 'Dormant', 'Held'] as const satisfies readonly PipelineStage[]
@@ -70,6 +73,10 @@ export const POOL_STATUSES = ['active', 'parked', 'candidate', 'excluded', 'conv
 export const FIT_LEVELS = ['A', 'B', 'C', 'X'] as const satisfies readonly FitLevel[]
 export const VERIFICATION_STATUSES = ['verified', 'unopened', 'no_site', 'discarded_by_name', 'unverified'] as const satisfies readonly VerificationStatus[]
 export const CRM_RELATIONSHIPS = ['none', 'new_lead', 'contacted', 'replied', 'nurture', 'won', 'lost', 'dormant', 'held'] as const satisfies readonly CrmRelationship[]
+// Reasons to write (2026-11-30). See FirmReason in lib/types.ts.
+export const FIRM_REASON_KINDS = ['signal', 'firm_review', 'manual'] as const satisfies readonly FirmReasonKind[]
+export const FIRM_REASON_STATUSES = ['open', 'used', 'expired', 'dismissed'] as const satisfies readonly FirmReasonStatus[]
+export const KEY_DATE_KINDS = ['hearing', 'approval', 'bid_due', 'presentation', 'sales_launch', 'opening', 'delivery', 'other'] as const satisfies readonly KeyDateKind[]
 export const REPLY_STATUSES = ['none', 'replied', 'call', 'brief'] as const satisfies readonly ReplyStatus[]
 
 // Collapse runs of whitespace and trim — names arrive from CSV exports with

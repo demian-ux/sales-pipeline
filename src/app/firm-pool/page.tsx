@@ -5,7 +5,9 @@
 // (/api/firm-pool, /api/value-outreach); this page is just for eyeballing.
 
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
-import type { FirmPool, ValueTouch } from '@/lib/types'
+import type { FirmPool, FirmReason, ValueTouch } from '@/lib/types'
+import { daysUntil, expireDueReasons, isClientFirm } from '@/lib/firm-pool/reasons'
+import { relationshipLine } from '@/components/discoveries/LandsOn'
 import { selectAllPool } from '@/lib/firm-pool/query'
 import { isCampaignFirm, LUXURY_HOMES_CAMPAIGN } from '@/lib/firm-pool/match'
 
@@ -29,7 +31,11 @@ const GEO_LABEL: Record<string, string> = {
 
 // Which slice of the pool to show. The pool holds every researched firm, most
 // of them excluded as not fitting, so the default is the firms to work.
+// 'reasons' is not a slice of the pool by status: it is the firms that hold an
+// open reason to write (firm_reasons), sorted by the date the mail has to beat.
+// It renders its own table (ReasonsTable); `test` is filled in per request.
 const VIEWS = {
+  reasons:  { label: 'Con motivo',        test: () => false },
   work:     { label: 'To contact',        test: (f: FirmPool) => (f.pool_status === 'active' || f.pool_status === 'parked') && !isCampaignFirm(f) },
   homes:    { label: 'Luxury homes campaign', test: (f: FirmPool) => f.signal_ref === LUXURY_HOMES_CAMPAIGN && (f.pool_status === 'active' || f.pool_status === 'parked') },
   engaged:  { label: 'Already in the CRM', test: (f: FirmPool) => f.pool_status === 'excluded' && /engaged|warm/i.test(f.exclusion_reason ?? '') },
@@ -56,9 +62,18 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
 
   const supabase = getSupabaseAdmin()
   // The pool is larger than one PostgREST page — page through it.
-  const [{ data: firmData, error }, { data: touchData }] = await Promise.all([
+  // Close reasons past their date before reading them.
+  await expireDueReasons(supabase)
+  const [{ data: firmData, error }, { data: touchData }, { data: reasonData }] = await Promise.all([
     selectAllPool<FirmPool>(supabase, '*'),
     supabase.from('value_touches').select('firm_id, signal_ref, sent_at'),
+    supabase
+      .from('firm_reasons')
+      .select('*')
+      .eq('status', 'open')
+      .order('key_date', { ascending: true, nullsFirst: false })
+      .order('created_at', { ascending: false })
+      .limit(1000),
   ])
 
   if (error) {
@@ -84,7 +99,13 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
     touchStats.set(t.firm_id, s)
   }
 
-  const inView = firms.filter(VIEWS[view].test)
+  // Open reasons per firm (already in date order: nearest date first, undated last).
+  const openReasons = (reasonData ?? []) as FirmReason[]
+  const reasonsByFirm = new Map<string, FirmReason[]>()
+  for (const r of openReasons) reasonsByFirm.set(r.firm_id, [...(reasonsByFirm.get(r.firm_id) ?? []), r])
+  const inViewTest = (v: ViewKey) => (v === 'reasons' ? (f: FirmPool) => reasonsByFirm.has(f.firm_id) : VIEWS[v].test)
+
+  const inView = firms.filter(inViewTest(view))
   const shown = geoFilter ? inView.filter((f) => f.geo === geoFilter) : inView
   const sorted = [...shown].sort(
     (a, b) =>
@@ -105,7 +126,7 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
       <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
         {(Object.keys(VIEWS) as ViewKey[]).map((v) => (
           <a key={v} href={href(v, '')} style={tab(v === view)}>
-            {VIEWS[v].label} <span className="ink-3">{firms.filter(VIEWS[v].test).length}</span>
+            {VIEWS[v].label} <span className="ink-3">{firms.filter(inViewTest(v)).length}</span>
           </a>
         ))}
       </div>
@@ -116,7 +137,9 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
         ))}
       </div>
 
-      {sorted.length === 0 ? (
+      {view === 'reasons' ? (
+        <ReasonsTable firms={shown} reasonsByFirm={reasonsByFirm} />
+      ) : sorted.length === 0 ? (
         <p className="ink-3">No firms in this view.</p>
       ) : (
         <div style={{ overflowX: 'auto' }}>
@@ -186,6 +209,115 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
         </div>
       )}
     </Shell>
+  )
+}
+
+const KEY_DATE_LABEL: Record<string, string> = {
+  hearing: 'audiencia', approval: 'aprobación', bid_due: 'cierre de licitación', presentation: 'presentación',
+  sales_launch: 'salida a ventas', opening: 'apertura', delivery: 'entrega', other: 'fecha',
+}
+const REASON_KIND_LABEL: Record<string, string> = { signal: 'noticia', firm_review: 'revisión de la firma', manual: 'cargado a mano' }
+
+const esDate = (iso: string) => {
+  const [y, m, d] = iso.slice(0, 10).split('-')
+  return `${d}/${m}/${y}`
+}
+
+function daysLeftLabel(iso: string): { text: string; tone: string } {
+  const n = daysUntil(iso)
+  if (n < 0) return { text: `venció hace ${-n} ${n === -1 ? 'día' : 'días'}`, tone: 'var(--ink-3)' }
+  if (n === 0) return { text: 'es hoy', tone: 'var(--red, #d46a6a)' }
+  return { text: `${n === 1 ? 'queda 1 día' : `quedan ${n} días`}`, tone: n <= 7 ? 'var(--red, #d46a6a)' : n <= 21 ? 'var(--accent)' : 'var(--ink-2)' }
+}
+
+// "Con motivo": the firms that hold an open reason to write, the one with the
+// nearest date first; firms whose reasons carry no date go last.
+function ReasonsTable({ firms, reasonsByFirm }: { firms: FirmPool[]; reasonsByFirm: Map<string, FirmReason[]> }) {
+  const rows = firms
+    .map((f) => {
+      const reasons = reasonsByFirm.get(f.firm_id) ?? []
+      const next = reasons.find((r) => r.key_date)?.key_date ?? null
+      return { f, reasons, next }
+    })
+    .sort((a, b) => (a.next ?? '9999').localeCompare(b.next ?? '9999') || a.f.name.localeCompare(b.f.name))
+
+  if (rows.length === 0) {
+    return (
+      <p className="ink-3" style={{ fontSize: 13 }}>
+        Ninguna firma tiene un motivo abierto. Los motivos aparecen cuando una noticia nombra a una firma del pool, cuando una revisión de firma encuentra uno, o cuando se cargan a mano.
+      </p>
+    )
+  }
+
+  const th: React.CSSProperties = { padding: '6px 8px' }
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+        <thead>
+          <tr style={{ textAlign: 'left', color: 'var(--ink-3)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+            <th style={th}>Nivel</th>
+            <th style={th}>Firma</th>
+            <th style={th}>Motivo para escribir</th>
+            <th style={th}>Fecha</th>
+            <th style={th}>Dónde es el proyecto</th>
+            <th style={th}>Relación</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ f, reasons }) =>
+            reasons.map((r, i) => {
+              const left = r.key_date ? daysLeftLabel(r.key_date) : null
+              const where = [f.hq_city, f.hq_state].filter(Boolean).join(', ')
+              return (
+                <tr key={r.reason_id} style={{ borderTop: i === 0 ? '1px solid var(--border)' : 'none', verticalAlign: 'top' }}>
+                  <td style={{ padding: '7px 8px', fontWeight: 600, color: f.fit_level === 'A' ? 'var(--green)' : 'var(--ink-2)' }}>{i === 0 ? f.fit_level ?? '·' : ''}</td>
+                  <td style={{ padding: '7px 8px', maxWidth: 240 }}>
+                    {i === 0 && (
+                      <>
+                        {f.domain ? (
+                          <a href={`https://${f.domain}`} target="_blank" rel="noreferrer" style={{ color: 'var(--ink-1)', fontWeight: 500 }}>{f.name}</a>
+                        ) : (
+                          <span style={{ color: 'var(--ink-1)', fontWeight: 500 }}>{f.name}</span>
+                        )}
+                        <div className="ink-3" style={{ fontSize: 11.5 }}>{where || (f.geo ? GEO_LABEL[f.geo] ?? f.geo : 'sin ubicación')}</div>
+                      </>
+                    )}
+                  </td>
+                  <td style={{ padding: '7px 8px', maxWidth: 460 }}>
+                    <div style={{ color: 'var(--ink-1)' }}>{r.reason}</div>
+                    <div className="ink-3" style={{ fontSize: 11.5 }}>
+                      {REASON_KIND_LABEL[r.kind] ?? r.kind}
+                      {r.project_name ? ` · ${r.project_name}` : ''}
+                      {r.discovery_id ? <> · <a href={`/discoveries/${r.discovery_id}`} style={{ color: 'var(--ink-2)' }}>ver la señal</a></> : null}
+                      {r.source_url && /^https?:/.test(r.source_url) ? <> · <a href={r.source_url} target="_blank" rel="noreferrer" style={{ color: 'var(--ink-2)' }}>fuente</a></> : null}
+                    </div>
+                  </td>
+                  <td style={{ padding: '7px 8px', whiteSpace: 'nowrap' }}>
+                    {r.key_date && left ? (
+                      <>
+                        <div style={{ color: 'var(--ink-1)' }}>{esDate(r.key_date)}</div>
+                        <div style={{ fontSize: 11.5, color: left.tone }}>{KEY_DATE_LABEL[r.key_date_kind ?? 'other'] ?? 'fecha'} · {left.text}</div>
+                      </>
+                    ) : (
+                      <span className="ink-3">sin fecha</span>
+                    )}
+                  </td>
+                  <td style={{ padding: '7px 8px', color: 'var(--ink-2)' }}>{r.project_city || '—'}</td>
+                  <td style={{ padding: '7px 8px', color: 'var(--ink-2)', fontSize: 12 }}>
+                    {i === 0 && (
+                      <>
+                        {isClientFirm(f) && f.crm_relationship !== 'won' ? 'cuenta activa · ' : ''}
+                        {relationshipLine(f.crm_relationship, f.crm_leads)}
+                      </>
+                    )}
+                  </td>
+                </tr>
+              )
+            }),
+          )}
+        </tbody>
+      </table>
+    </div>
   )
 }
 

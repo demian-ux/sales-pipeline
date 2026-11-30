@@ -662,6 +662,9 @@ export interface Discovery extends DiscoveryScoreBreakdown {
   already_engaged?: boolean
   engaged_company_id?: string | null
   engaged_company_name?: string | null
+  // Computed by the discovery routes from firm_reasons (not a column): the pool
+  // firms this discovery gives a reason to write to.
+  lands_on?: LandsOnFirm[]
 
   // ICP-fit layer — all optional so legacy (pre-migration) rows type-check.
   tenure?: Tenure
@@ -1007,6 +1010,9 @@ export interface FirmPool {
   // Snapshot of the best lead stage at the linked CRM company.
   crm_relationship?: CrmRelationship | null
   crm_leads?: number | null
+  // Computed by GET /api/firm-pool from firm_reasons (not columns).
+  open_reasons?: number
+  next_key_date?: string | null
   created_at: string
   updated_at: string
 }
@@ -1018,6 +1024,56 @@ export type FitLevel = 'A' | 'B' | 'C' | 'X'
 export type VerificationStatus = 'verified' | 'unopened' | 'no_site' | 'discarded_by_name' | 'unverified'
 export type CrmRelationship =
   | 'none' | 'new_lead' | 'contacted' | 'replied' | 'nurture' | 'won' | 'lost' | 'dormant' | 'held'
+
+// ── Reasons to write (2026-11-30) ────────────────────────────────────────────
+// A reason to write to a pool firm now, with the date the mail has to beat.
+// Stored for firms an article names, firm reviews and manual entries.
+export type FirmReasonKind = 'signal' | 'firm_review' | 'manual'
+export type FirmReasonStatus = 'open' | 'used' | 'expired' | 'dismissed'
+export type KeyDateKind =
+  | 'hearing' | 'approval' | 'bid_due' | 'presentation' | 'sales_launch' | 'opening' | 'delivery' | 'other'
+
+export interface FirmReason {
+  reason_id: string
+  firm_id: string
+  kind: FirmReasonKind
+  discovery_id?: string | null
+  reason: string
+  project_name?: string | null
+  project_city?: string | null     // where the PROJECT is, often not where the firm is
+  key_date?: string | null         // YYYY-MM-DD — the date the mail has to beat
+  key_date_kind?: KeyDateKind | null
+  source_url?: string | null
+  expires_at?: string | null
+  status: FirmReasonStatus
+  used_lead_id?: string | null
+  created_by: string               // ingest | run | demi
+  created_at: string
+  updated_at: string
+}
+
+// The firm a reason belongs to, as the list routes return it.
+export interface FirmReasonFirm {
+  firm_id: string
+  name: string
+  fit_level?: FitLevel | null
+  geo?: Geo | null
+  hq_city?: string | null
+  pool_status?: PoolStatus | null
+  crm_relationship?: CrmRelationship | null
+  crm_leads?: number | null
+  // excluded from cold outreach because it is a client / engaged account
+  is_client?: boolean
+}
+
+// A firm a discovery lands on (GET /api/discoveries/{id} → lands_on).
+export interface LandsOnFirm extends FirmReasonFirm {
+  reason_id: string
+  reason_status: FirmReasonStatus
+  key_date?: string | null
+  // latest value touch or logged interaction, when known
+  last_touch_at?: string | null
+}
 
 export interface FirmPoolContact {
   contact_id: string

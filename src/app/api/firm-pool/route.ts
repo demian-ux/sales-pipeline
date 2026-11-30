@@ -2,7 +2,8 @@
 //                        fit_level, verification_status, crm_relationship,
 //                        hq_city, untouched_since=YYYY-MM-DD → firms with no
 //                        touch sent on or after that date). Each row carries
-//                        its research details (hq_city, fit_level, work_types…).
+//                        its research details (hq_city, fit_level, work_types…)
+//                        plus open_reasons and next_key_date (firm_reasons).
 // POST /api/firm-pool — add a firm. Exclusion sync runs at insert (rule 3): a
 //                        name matching an engaged/warm CRM account is stored
 //                        pool_status='excluded' regardless of the requested one.
@@ -17,6 +18,7 @@ import { z } from 'zod'
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
 import { WORK_CATEGORIES, GEOS, POOL_STATUSES, FIT_LEVELS, VERIFICATION_STATUSES, CRM_RELATIONSHIPS } from '@/lib/vocab'
 import { computeExclusion } from '@/lib/firm-pool/exclusion'
+import { expireDueReasons, openReasonSummary } from '@/lib/firm-pool/reasons'
 
 export async function GET(request: NextRequest) {
   if (!isSupabaseAdminConfigured()) {
@@ -75,7 +77,17 @@ export async function GET(request: NextRequest) {
     firms = firms.filter((f) => !touchedIds.has(f.firm_id))
   }
 
-  return Response.json({ firms, total: count ?? firms.length, offset, limit })
+  // Reasons to write (2026-11-30): how many open reasons each firm holds and
+  // the nearest date a mail has to beat. Expired reasons are closed first.
+  await expireDueReasons(supabase)
+  const reasons = await openReasonSummary(supabase, firms.map((f) => f.firm_id))
+  const withReasons = firms.map((f) => ({
+    ...f,
+    open_reasons: reasons.get(f.firm_id)?.open_reasons ?? 0,
+    next_key_date: reasons.get(f.firm_id)?.next_key_date ?? null,
+  }))
+
+  return Response.json({ firms: withReasons, total: count ?? firms.length, offset, limit })
 }
 
 // Research details — optional on create and patch. See FirmPool in lib/types.

@@ -7,6 +7,7 @@ import { ScoreBlock, StatusBadge, Pill } from '@/components/ui/primitives'
 import { Icon } from '@/components/ui/icons'
 import { discoveryTier, TIER_META } from '@/lib/discoveries/tiers'
 import FitTierBadge from '@/components/discoveries/FitTierBadge'
+import LandsOn from './LandsOn'
 import { SIGNAL_TYPE_LABELS } from '@/lib/discoveries/signal-type'
 import type { Discovery, DiscoverySector } from '@/lib/types'
 
@@ -338,6 +339,9 @@ export default function DiscoveryCard({
           {d.fit_reason}
         </div>
       )}
+
+      {/* The pool firms this signal gives a reason to write to. */}
+      <LandsOn firms={d.lands_on} />
 
       {/* Verified principal — the card's HEADLINE prospect. A resolved
           developer/designer-of-record (with evidence) if excavation found one;

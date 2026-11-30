@@ -738,3 +738,31 @@ create table if not exists value_touches (
 create unique index if not exists idx_value_touches_firm_signal on value_touches(firm_id, signal_ref);
 create index if not exists idx_value_touches_firm on value_touches(firm_id);
 create index if not exists idx_value_touches_sent on value_touches(sent_at desc nulls last);
+
+-- Reasons to write (migrations/2026-11-30_firm_reasons.sql): a firm, why to
+-- write to it now, and the date the mail has to beat. Stored ONLY for firms an
+-- article names (kind 'signal'), firm reviews ('firm_review') and manual
+-- entries — never one row per category match (that stays the computed join).
+create table if not exists firm_reasons (
+  reason_id      uuid primary key default uuid_generate_v4(),
+  firm_id        uuid not null references firm_pool(firm_id) on delete cascade,
+  kind           text not null,                       -- signal | firm_review | manual
+  discovery_id   uuid references discoveries(id) on delete set null,
+  reason         text not null,                       -- one line: why write now
+  project_name   text,
+  project_city   text,                                -- where the PROJECT is
+  key_date       date,                                -- the date the mail has to beat
+  key_date_kind  text,                                -- hearing | approval | bid_due | presentation | sales_launch | opening | delivery | other
+  source_url     text,
+  expires_at     date,                                -- key_date, else created_at + 45 days (set by the app)
+  status         text not null default 'open',        -- open | used | expired | dismissed
+  used_lead_id   text,                                -- Sheets lead_id of the person written to
+  created_by     text not null,                       -- ingest | run | demi
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now()
+);
+create index if not exists idx_firm_reasons_status_date on firm_reasons(status, key_date);
+create index if not exists idx_firm_reasons_firm        on firm_reasons(firm_id);
+create unique index if not exists idx_firm_reasons_firm_discovery
+  on firm_reasons(firm_id, discovery_id) where discovery_id is not null;
+alter table firm_reasons enable row level security;

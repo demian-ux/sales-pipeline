@@ -21,6 +21,7 @@ import { gate0Reason } from './gate0'
 import { makeProjectKey } from './project-key'
 import { findPriorDiscovery, hasInheritedVerdict, noteDuplicateUrl } from './dedup'
 import { loadRelationshipRoster } from './roster-match'
+import { loadPoolRefs, insertSignalReasons, type PoolFirmRef } from '@/lib/firm-pool/reasons'
 import { entityMatches, matchEngagement, engagementColumns, engagementEntities, type RosterFirm } from './engagement'
 import { fetchRSSFeed, type RawArticleFromRSS } from './rss'
 import { recordSourceOutcomes } from './source-health'
@@ -163,6 +164,16 @@ export async function runIngestion(
     console.warn(`[ingest] Company roster load failed — already_engaged tagging off this run: ${err instanceof Error ? err.message : err}`)
   }
 
+  // Load the firm pool once too: a discovery that names a pool firm stores a
+  // reason to write on that firm (firm_reasons). Additive — a failed load only
+  // means no reasons are written this run.
+  let pool: PoolFirmRef[] = []
+  try {
+    pool = await loadPoolRefs(getSupabaseAdmin())
+  } catch (err) {
+    console.warn(`[ingest] Firm pool load failed — no firm reasons this run: ${err instanceof Error ? err.message : err}`)
+  }
+
   // project_keys claimed during THIS run. The DB SELECT in processArticle
   // catches cross-run duplicates; this set closes the within-run race where two
   // concurrent workers both pass the SELECT before either has inserted. The
@@ -223,8 +234,8 @@ export async function runIngestion(
       const resolvedUrl = await resolveSourceUrlSafe(article.link)
       const enrichedArticle = await enrichArticleForAnalysis(article, resolvedUrl)
       const result = mode === 'opportunity_signal'
-        ? await processOpportunitySignal(enrichedArticle, resolvedUrl, roster, seenProjectKeys)
-        : await processArticle(enrichedArticle, resolvedUrl, roster, seenProjectKeys)
+        ? await processOpportunitySignal(enrichedArticle, resolvedUrl, roster, pool, seenProjectKeys)
+        : await processArticle(enrichedArticle, resolvedUrl, roster, pool, seenProjectKeys)
       // articles_new counts new ACTIVE discoveries only. Off-type (DROP) rows are
       // still inserted, but as status='archived' and return 'archived', so they
       // don't inflate this count.
@@ -412,7 +423,7 @@ type ProcessResult = 'saved_strong' | 'saved_watchlist' | 'archived' | 'error'
 // by the caller, who also used it for content enrichment). Stored as
 // source_url so downstream Jina/find-firms flows get a clean URL.
 // Throws on analysis failure — the caller records 'failed' (retryable).
-async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, roster: CompanyRoster, seenProjectKeys: Set<string>): Promise<ProcessResult> {
+async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, roster: CompanyRoster, pool: PoolFirmRef[], seenProjectKeys: Set<string>): Promise<ProcessResult> {
   const supabase = getSupabaseAdmin()
   const analysis = await analyzeArticle(article.title, article.content, article.link)
 
@@ -523,7 +534,8 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     named_firm_geos: namedFirmGeos,
   })
 
-  const { error } = await insertDiscovery(supabase, {
+  const crmColumns = engagementColumns(crm, gate0)
+  const { data: saved, error } = await insertDiscovery(supabase, {
     title: analysis.title || article.title,
     date_published: article.pubDate ? safeIsoDate(article.pubDate) : null,
     source: article.sourceName,
@@ -574,7 +586,7 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     // gate-0 hit enters pre-rejected with the rule that fired; everything else
     // starts unworked — badged with the CRM firm when one matched.
     // (2026-07-06 / gate-0 2026-08-04 / by relationship 2026-11-30)
-    ...engagementColumns(crm, gate0),
+    ...crmColumns,
 
     // ICP-fit layer (combined_score is DB-generated — never inserted)
     tenure:                   analysis.tenure,
@@ -619,6 +631,19 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     return 'archived'
   }
 
+  // A reason to write, stored on every pool firm the article names (the named
+  // firms, plus the developer and the architect on this lane). Not for rows
+  // gate-0 rejected — those never reach a mail.
+  if (saved?.id && crmColumns.work_status !== 'rejected') {
+    await saveSignalReasons(supabase, pool, saved.id, {
+      names: [...namedFirms.map((f) => f.firm), analysis.developer, analysis.architect],
+      reason: analysis.title || article.title,
+      project_name: analysis.project_name,
+      project_city: analysis.city,
+      source_url: resolvedUrl,
+    })
+  }
+
   console.log(`[ingest] Saved ${tier === 'strong_opportunity' ? 'STRONG' : 'WATCHLIST'}${engaged ? ` [engaged: ${engaged.company_name}]` : ''}: "${article.title.slice(0, 60)}"`)
   return tier === 'strong_opportunity' ? 'saved_strong' : 'saved_watchlist'
 }
@@ -634,6 +659,7 @@ async function processOpportunitySignal(
   article: RawArticleFromRSS,
   resolvedUrl: string,
   roster: CompanyRoster,
+  pool: PoolFirmRef[],
   seenProjectKeys: Set<string>,
 ): Promise<ProcessResult> {
   const supabase = getSupabaseAdmin()
@@ -769,7 +795,8 @@ async function processOpportunitySignal(
     confidence: 'unverified_hint' as const,
   }))
 
-  const { error } = await insertDiscovery(supabase, {
+  const crmColumns = engagementColumns(crm, gate0)
+  const { data: saved, error } = await insertDiscovery(supabase, {
     title: analysis.title || article.title,
     date_published: article.pubDate ? safeIsoDate(article.pubDate) : null,
     source: article.sourceName,
@@ -817,7 +844,7 @@ async function processOpportunitySignal(
     // Reused identity + CRM-cross-ref + fit columns
     project_name: analysis.event_name,
     project_key: projectKey,
-    ...engagementColumns(crm, gate0),
+    ...crmColumns,
     fit_tier: fitTier,
     fit_reason: opp.fit_reason,
 
@@ -836,6 +863,18 @@ async function processOpportunitySignal(
   }
 
   await recordAnalyzed(article, tier)
+
+  // A reason to write on every pool firm the article NAMES. The example firms
+  // get none: the category join reaches them, computed, as before.
+  if (saved?.id && crmColumns.work_status !== 'rejected') {
+    await saveSignalReasons(supabase, pool, saved.id, {
+      names: namedFirms.map((f) => f.firm),
+      reason: analysis.signal_event || analysis.title || article.title,
+      project_name: analysis.event_name,
+      project_city: analysis.city,
+      source_url: resolvedUrl,
+    })
+  }
   console.log(`[ingest] Saved OPPORTUNITY ${tier === 'strong_opportunity' ? 'STRONG' : 'WATCHLIST'} [${cfg.label}]${engaged ? ` [engaged: ${engaged.company_name}]` : ''}: "${article.title.slice(0, 60)}"`)
   return tier === 'strong_opportunity' ? 'saved_strong' : 'saved_watchlist'
 }
@@ -1118,7 +1157,7 @@ async function insertDiscovery(
   supabase: ReturnType<typeof getSupabaseAdmin>,
   row: Record<string, unknown>,
 ) {
-  const first = await supabase.from('discoveries').insert(row)
+  const first = await supabase.from('discoveries').insert(row).select('id').single()
   const missingColumn =
     first.error &&
     (first.error.code === 'PGRST204' || first.error.code === '42703') &&
@@ -1127,7 +1166,35 @@ async function insertDiscovery(
   console.warn('[ingest] discoveries.named_firms missing — apply supabase/migrations/2026-11-26_firm_geo_targeting.sql. Inserting without it.')
   const { named_firms: _dropped, ...rest } = row
   void _dropped
-  return supabase.from('discoveries').insert(rest)
+  return supabase.from('discoveries').insert(rest).select('id').single()
+}
+
+// Store the signal as a reason to write on each pool firm it names. Additive:
+// a failure is logged and never fails the discovery that was just saved.
+async function saveSignalReasons(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  pool: PoolFirmRef[],
+  discoveryId: string,
+  input: {
+    names: (string | null | undefined)[]
+    reason: string
+    project_name?: string | null
+    project_city?: string | null
+    source_url?: string | null
+    key_date?: string | null
+    key_date_kind?: string | null
+    focusGeoOnly?: boolean
+  },
+): Promise<void> {
+  if (pool.length === 0) return
+  try {
+    const { names, focusGeoOnly, ...rest } = input
+    const r = await insertSignalReasons(supabase, pool, names, { ...rest, discovery_id: discoveryId, created_by: 'ingest' }, { focusGeoOnly })
+    if (r.firms.length) console.log(`[ingest] Lands on: ${r.firms.map((f) => f.name).join(', ')}`)
+    for (const e of r.errors) console.warn(`[ingest] firm reason warning: ${e}`)
+  } catch (err) {
+    console.warn(`[ingest] firm reasons skipped: ${err instanceof Error ? err.message : err}`)
+  }
 }
 
 function safeIsoDate(pubDate: string): string | null {

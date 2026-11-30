@@ -21,6 +21,9 @@ import {
   FIT_LEVELS,
   VERIFICATION_STATUSES,
   CRM_RELATIONSHIPS,
+  FIRM_REASON_KINDS,
+  FIRM_REASON_STATUSES,
+  KEY_DATE_KINDS,
 } from '@/lib/vocab'
 import { FOCUS_FIRM_GEOS, HAND_PICKED_FIRM_GEOS, PROJECT_REGIONS } from '@/lib/discoveries/target-geo'
 
@@ -67,6 +70,10 @@ export async function GET() {
     firm_fit_level: FIT_LEVELS,
     firm_verification_status: VERIFICATION_STATUSES,
     firm_crm_relationship: CRM_RELATIONSHIPS,
+    // Reasons to write (2026-11-30): /api/firm-reasons.
+    firm_reason_kind: FIRM_REASON_KINDS,
+    firm_reason_status: FIRM_REASON_STATUSES,
+    key_date_kind: KEY_DATE_KINDS,
     value_touch_reply_status: REPLY_STATUSES,
   })
 }

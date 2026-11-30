@@ -13,6 +13,7 @@ import { normalizeDiscoveryKind } from '@/lib/discoveries/kind'
 import { DISCOVERY_BOARD_STATUSES, WORK_STATUSES, GEOS, WORK_CATEGORIES } from '@/lib/vocab'
 import { makeProjectKey } from '@/lib/discoveries/project-key'
 import { CONSUMING_STATUSES, type WorkStatus } from '@/lib/types'
+import { loadLandsOn } from '@/lib/firm-pool/reasons'
 
 // Every query param this route understands. An unknown param is a 400, not a
 // silent no-op: `?kind=upstream_signal` used to be ignored, so a run that asked
@@ -264,7 +265,12 @@ export async function GET(request: NextRequest) {
 
   // `kind` mirrors `discovery_kind` in every row: the filter param is spelled
   // `kind`, so consumers kept looking for a `kind` field and found nothing.
-  const rows = (data as unknown as Record<string, unknown>[] | null)?.map((d) => ({ ...d, kind: d.discovery_kind })) ?? []
+  // lands_on (2026-11-30): the pool firms each row gives a reason to write to —
+  // the card's "Cae sobre" line. The list carries the light form (no last touch
+  // date); GET /api/discoveries/{id} has the full one.
+  const list = (data as unknown as Record<string, unknown>[] | null) ?? []
+  const landsOn = await loadLandsOn(getSupabaseAdmin(), list.map((d) => d.id as string))
+  const rows = list.map((d) => ({ ...d, kind: d.discovery_kind, lands_on: landsOn.get(d.id as string) ?? [] }))
   return Response.json({ discoveries: rows, total: count, offset, limit })
 }
 
