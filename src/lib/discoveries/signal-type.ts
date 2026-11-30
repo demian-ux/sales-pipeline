@@ -37,6 +37,10 @@ export const SIGNAL_TYPE_LABELS: Record<SignalType, string> = {
   branded_partnership: 'Branded partnership',
   redesign:            'Redesign',
   capital_event:       'Capital event',
+  commission_won:      'Commission won',
+  competition_shortlist: 'Competition shortlist',
+  sales_team_change:   'Sales team change',
+  board_deferral:      'Board deferral',
   transaction:         'Transaction',
   financing:           'Financing',
   completion:          'Completion',
@@ -57,4 +61,9 @@ export const KEEP_SIGNAL_TYPES: readonly SignalType[] = [
   'branded_partnership',
   'redesign',
   'capital_event',
+  // Added 2026-11-30 — the events that put a date on a firm.
+  'commission_won',
+  'competition_shortlist',
+  'sales_team_change',
+  'board_deferral',
 ]

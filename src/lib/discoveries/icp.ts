@@ -14,6 +14,7 @@
 
 import { geoFit, geoPoints } from './target-geo'
 import { isDropSignalType } from './signal-type'
+import { FIRM_SUBJECT_SIGNAL_TYPES } from './key-date'
 import type {
   Tenure,
   ProjectStage,
@@ -158,6 +159,11 @@ export function computeIcpFit(input: IcpFitInput): IcpFitResult {
   } = input
 
   const isOffType = isDropSignalType(signal_type)
+  // commission_won / competition_shortlist are about the FIRM that won or was
+  // shortlisted — the offer is capacity for that delivery, whatever the
+  // project's tenure or sector. The project-shaped disqualifiers below do not
+  // apply to them, and a low weighted sum reads 'weak', never 'disqualified'.
+  const isFirmSubject = FIRM_SUBJECT_SIGNAL_TYPES.has(signal_type ?? '')
 
   // A capital_event fires before a project stage exists, so its stage points
   // come from the stated deployment horizon instead of project_stage.
@@ -185,9 +191,9 @@ export function computeIcpFit(input: IcpFitInput): IcpFitResult {
   // imagery window however good the project looks on the other axes.
   const firstDisqualifier = [
     { hit: isOffType, reason: 'Off-type event — no future imagery window' },
-    { hit: tenure === 'owner_occupied', reason: 'Owner-occupied — not a pre-sale viz buyer' },
-    { hit: tenure === 'rental' && !has_for_sale_residential, reason: 'Rental, no for-sale component' },
-    { hit: sector_fit === 'low' && noForSale, reason: 'Low-fit sector, no for-sale residential' },
+    { hit: !isFirmSubject && tenure === 'owner_occupied', reason: 'Owner-occupied — not a pre-sale viz buyer' },
+    { hit: !isFirmSubject && tenure === 'rental' && !has_for_sale_residential, reason: 'Rental, no for-sale component' },
+    { hit: !isFirmSubject && sector_fit === 'low' && noForSale, reason: 'Low-fit sector, no for-sale residential' },
     // A capital_event is KEEP by construction (forward development intent was
     // verified upstream), so the financing_only disqualifier does NOT apply to
     // it — that guard exists to kill loans against existing buildings.
@@ -209,7 +215,7 @@ export function computeIcpFit(input: IcpFitInput): IcpFitResult {
     score = Math.min(score, DISQUALIFIED_CAP)
     fit_tier = 'disqualified'
     fit_reason = firstDisqualifier.reason
-  } else if (score < DISQUALIFIED_CAP) {
+  } else if (score < DISQUALIFIED_CAP && !isFirmSubject) {
     fit_tier = 'disqualified'
     fit_reason = lowScoreReason(input)
   } else if (incumbent_viz) {

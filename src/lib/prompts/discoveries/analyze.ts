@@ -19,6 +19,7 @@ import type {
   NamedFirm,
 } from '@/lib/types'
 import type { ScoreBreakdownRaw } from '@/lib/discoveries/scoring'
+import { KEY_DATE_PROMPT, KEY_DATE_JSON } from '@/lib/discoveries/key-date'
 import {
   FOCUS_FIRM_GEO_DESCRIPTION,
   PROJECT_SCOPE_DESCRIPTION,
@@ -52,6 +53,17 @@ export interface DiscoveryAnalysis {
   // these firms are based, not by where the project is — see target-geo.ts.
   named_firms: NamedFirm[]
   government_body: string | null
+  // The firms the event is ABOUT, for the firm-subject signal types: the winner
+  // (commission_won), the finalists (competition_shortlist), the incoming
+  // brokerage (sales_team_change). Empty for every other type.
+  subject_firms: string[]
+  // approval_filing only (null otherwise). Stored, not scored.
+  approval_stage: string | null
+  // The next public date a named party has to present / submit / be heard /
+  // launch. Raw analyzer output — the processor runs it through cleanKeyDate().
+  key_date: string | null
+  key_date_kind: string | null
+  key_date_evidence: string | null
   // ICP-fit signals (scored deterministically in lib/discoveries/icp.ts)
   tenure: Tenure
   has_for_sale_residential: boolean
@@ -198,6 +210,21 @@ Classify what KIND of event this is. This is independent of the signal_tier and 
       developer/operator portfolio-expansion ("X doubles portfolio, N openings, pipeline to 2028"), or
       a new development arm / platform launch. Capital events fire EARLIER than a launch, before an
       incumbent visualizer exists — that earliness is the point.
+    • commission_won — a DESIGN FIRM is publicly selected for a commission: "X Architects selected to design
+      the Y hotel", "Z to lead the campus masterplan". The SUBJECT is the firm that won, not the project.
+      The project may be anywhere in the world — do NOT downgrade or archive it for the project's location;
+      named_firms[].hq_geo carries where the firm is. This is NOT new_development: use commission_won
+      whenever the news is the selection of the designer. Put the winning firm in subject_firms.
+    • competition_shortlist — firms named FINALISTS in a design competition, or a shortlist with a design
+      presentation ahead. Requires the competition to be PAID (finalists receive a stipend/honorarium) OR to
+      have a DATED design presentation. An open qualification list ("12 firms responded to the RFQ") does
+      NOT qualify — classify that by what it is (usually other). Put every finalist in subject_firms.
+    • sales_team_change — a new-development brokerage or launch agency is APPOINTED to, or REPLACES another
+      on, a NAMED BUILDING that is selling ("Corcoran Sunshine takes over sales at Z"). Put the firm coming
+      in in subject_firms. A brokerage expanding, hiring or opening an office with NO named building stays
+      corporate_pr (DROP).
+    • board_deferral — a planning, design-review or landmarks board DEFERS a named project or sends it back
+      for redesign. (A board that hears or approves it is approval_filing.)
       ► DISCRIMINATOR: capital_event requires explicit FORWARD DEVELOPMENT INTENT. A loan/refi against
         an EXISTING building = financing (DROP). A stabilized-asset trade = transaction (DROP). A fund
         raised to BUILD, or an acquisition to REDEVELOP = capital_event (KEEP). If you cannot find a
@@ -214,6 +241,17 @@ Classify what KIND of event this is. This is independent of the signal_tier and 
     • infrastructure — an airport TERMINAL / runway / apron, rail, port, or transit project (NOTE: an airport LOUNGE or premium-terminal interior is NOT infrastructure — that is sector "aviation_hospitality", signal_type new_development/redesign)
 
   other — use only when none of the above fits. Treated as KEEP downstream, so prefer a specific type when you can.
+
+━━━ APPROVAL_STAGE (approval_filing only; null for every other signal_type) ━━━
+  first_hearing — the project is going to, or just had, its first hearing; nothing decided
+  deferred      — heard and continued / tabled to a later meeting (if the board sent it back for redesign, the signal_type is board_deferral)
+  approved      — the board, commission or council APPROVED it
+  unknown       — the article does not say which
+
+━━━ SUBJECT_FIRMS ━━━
+For commission_won, competition_shortlist and sales_team_change, list in subject_firms the firm(s) the event is about, exactly as the article names them (the winner; every finalist; the incoming brokerage). Empty array for every other signal_type.
+
+${KEY_DATE_PROMPT}
 
 ━━━ PROJECT_NAME ━━━
 If the article names the development ("Magic City", "The Standard Residences Midtown", "One High Line"), return that proper name in project_name. Return null if there is no named project (a policy story, a market roundup, a firm-level PR item). Used to dedupe the same project arriving via two outlets — so be consistent (the project's name, not the headline).
@@ -232,13 +270,14 @@ Sectors: "hospitality" | "aviation_hospitality" | "luxury_residential" | "mixed_
 Opportunity types: "service" | "tender" | "trend"
 Client types: "architecture_firm" | "real_estate_developer" | "interior_designer" | "urban_planner"`
 
-function userPrompt(title: string, content: string, url: string): string {
+function userPrompt(title: string, content: string, url: string, publishedAt?: string | null): string {
   const thinContent = content.trim().length < 150
   return `Classify and extract opportunity data from this article. Remember: default to "watchlist" when uncertain.
 ${thinContent ? 'NOTE: Content is thin — classify using the title alone.' : ''}
 
 Title: ${title}
 URL: ${url}
+Published: ${publishedAt ? publishedAt.slice(0, 10) : 'unknown'}
 Content:
 ${content.slice(0, 4000)}
 
@@ -251,7 +290,7 @@ Return this exact JSON structure (replace descriptions with actual values):
   "country": "country name or empty string",
   "region": "${PROJECT_REGION_ENUM}",
   "sector": "hospitality|aviation_hospitality|luxury_residential|mixed_use|airports|office|transport|cultural|retail|other",
-  "signal_type": "new_development|approval_filing|groundbreaking|sales_launch|branded_partnership|redesign|capital_event|transaction|financing|completion|policy|government_program|corporate_pr|market_roundup|infrastructure|other",
+  "signal_type": "new_development|approval_filing|groundbreaking|sales_launch|branded_partnership|redesign|capital_event|commission_won|competition_shortlist|sales_team_change|board_deferral|transaction|financing|completion|policy|government_program|corporate_pr|market_roundup|infrastructure|other",
   "project_name": "the development's proper name, or null",
   "project_type": "brief project type description",
   "investment_size": "formatted amount or null",
@@ -263,6 +302,9 @@ Return this exact JSON structure (replace descriptions with actual values):
     { "firm": "a firm the ARTICLE names as attached to the project", "role": "developer|architect|interior_designer|landscape|operator|other", "hq_city": "headquarters city, or empty string", "hq_geo": "${FIRM_HQ_GEOS.join('|')}" }
   ],
   "government_body": "government body name or null",
+  "subject_firms": ["the winner / the finalists / the incoming brokerage — commission_won, competition_shortlist, sales_team_change only; else empty"],
+  "approval_stage": "first_hearing|deferred|approved|unknown — approval_filing only, else null",
+${KEY_DATE_JSON}
   "tenure": "for_sale|rental|owner_occupied|mixed|unknown — use unknown if the article does not say",
   "has_for_sale_residential": true,
   "project_stage": "pre_entitlement|pre_application|application_pending|entitled|design_in_hand|sales_launch|under_construction|built_stabilized|financing_only",
@@ -310,7 +352,9 @@ const AnalysisSchema = z.object({
   signal_type: z
     .enum([
       'new_development', 'approval_filing', 'groundbreaking', 'sales_launch',
-      'branded_partnership', 'redesign', 'capital_event', 'transaction', 'financing', 'completion',
+      'branded_partnership', 'redesign', 'capital_event',
+      'commission_won', 'competition_shortlist', 'sales_team_change', 'board_deferral',
+      'transaction', 'financing', 'completion',
       'policy', 'government_program', 'corporate_pr', 'market_roundup',
       'infrastructure', 'other',
     ])
@@ -337,6 +381,12 @@ const AnalysisSchema = z.object({
     )
     .catch([]),
   government_body: z.string().nullable().catch(null),
+  subject_firms: z.array(z.string()).catch([]),
+  approval_stage: z.string().nullable().catch(null),
+  // Raw — validated by cleanKeyDate() in the processor, never trusted as-is.
+  key_date: z.string().nullable().catch(null),
+  key_date_kind: z.string().nullable().catch(null),
+  key_date_evidence: z.string().nullable().catch(null),
   // ICP-fit signals — each degrades to a conservative default (never assume
   // for_sale / a reachable buyer) so a malformed field can't inflate fit.
   tenure: z.enum(['for_sale', 'rental', 'owner_occupied', 'mixed', 'unknown']).catch('unknown'),
@@ -380,6 +430,9 @@ export async function analyzeArticle(
   title: string,
   content: string,
   url: string,
+  // The article's publication date, when known — the analyzer needs it to
+  // resolve the year of a key date written without one.
+  publishedAt?: string | null,
 ): Promise<DiscoveryAnalysis> {
   requireAnthropic()
 
@@ -389,7 +442,7 @@ export async function analyzeArticle(
         model: MODEL,
         max_tokens: maxTokens,
         system: SYSTEM,
-        messages: [{ role: 'user', content: userPrompt(title, content, url) }],
+        messages: [{ role: 'user', content: userPrompt(title, content, url, publishedAt) }],
       }),
       undefined,
       'analyzeArticle',

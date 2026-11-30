@@ -36,7 +36,7 @@ export interface DiscoveryFilterState {
   // (engagement=engaged).
   work_view: 'active' | 'all' | 'held'
   // 'combined' = blended fit×deal (default) | 'score' = raw deal score | 'date'
-  sort_by: 'combined' | 'score' | 'date'
+  sort_by: 'combined' | 'score' | 'date' | 'key_date'
 }
 
 interface FilterPanelProps {

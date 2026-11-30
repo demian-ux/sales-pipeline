@@ -24,6 +24,7 @@ import {
   FIRM_HQ_GEO_GUIDE,
   type FirmHqGeo,
 } from '@/lib/discoveries/target-geo'
+import { KEY_DATE_PROMPT, KEY_DATE_JSON } from '@/lib/discoveries/key-date'
 import type { OpportunitySegment, WorkCategory, BriefsStatus, NamedFirmRole } from '@/lib/types'
 import type {
   DesignDemand,
@@ -98,6 +99,12 @@ export interface OpportunitySignalAnalysis {
   decision_maker_role: DecisionMakerRole
   // The hook, written TO a firm in the target category.
   outreach_angle: string
+  // The next public date a named party has to present / submit / be heard /
+  // launch (a bid deadline, a finalists' presentation, a board vote). Raw
+  // analyzer output — the processor runs it through cleanKeyDate().
+  key_date: string | null
+  key_date_kind: string | null
+  key_date_evidence: string | null
 
   // Raw scoring signals (timing is derived from briefs_status downstream).
   creates_design_demand: DesignDemand
@@ -179,15 +186,18 @@ The value lane broadcasts to the whole matched CATEGORY of firms via oaki's firm
 - targets: "named" (you named a real example firm) | "findable" (clear category + geography to search) | "segment_only" (category known, firms TBD).
 - decision_maker_role: who to approach at the target firm — "principal" | "design_director" | "marketing_bd".
 
+${KEY_DATE_PROMPT}
+
 Return ONLY valid JSON. No prose, no markdown.`
 
-function userPrompt(title: string, content: string, url: string): string {
+function userPrompt(title: string, content: string, url: string, publishedAt?: string | null): string {
   const thinContent = content.trim().length < 150
   return `Analyze this article as an UPSTREAM SIGNAL. Apply the signal test literally: FUTURE work a buyer will commission, briefs NOT yet awarded. The outreach target is the CATEGORY of design/dev firms that would win the work, NEVER the org that announced the event.
 ${thinContent ? 'NOTE: Content is thin — judge from the title alone, and lower confidence_score.' : ''}
 
 Title: ${title}
 URL: ${url}
+Published: ${publishedAt ? publishedAt.slice(0, 10) : 'unknown'}
 Content:
 ${content.slice(0, 4000)}
 
@@ -217,6 +227,7 @@ Return this exact JSON structure (replace descriptions with actual values):
     { "firm": "a real example firm in the target category (illustrative)", "why_fit": "one line why they fit this category", "geography": "where they are", "hq_city": "headquarters city, or empty string", "hq_geo": "${FIRM_HQ_GEOS.join('|')}" }
   ],
   "decision_maker_role": "principal|design_director|marketing_bd",
+${KEY_DATE_JSON}
   "outreach_angle": "2-3 sentence hook written TO a firm in the target category — calm, specific, references the real event; positions oaki as the partner who helps them win that kind of work; never generic",
   "creates_design_demand": "high|medium|low",
   "design_scope": "large|mid|small|unknown",
@@ -284,6 +295,10 @@ const AnalysisSchema = z.object({
   creates_design_demand: z.enum(['high', 'medium', 'low']),
   design_scope: z.enum(['large', 'mid', 'small', 'unknown']),
   targets: z.enum(['named', 'findable', 'segment_only']),
+  // Raw — validated by cleanKeyDate() in the processor, never trusted as-is.
+  key_date: z.string().nullable().catch(null),
+  key_date_kind: z.string().nullable().catch(null),
+  key_date_evidence: z.string().nullable().catch(null),
   brief_summary: z.string().catch(''),
   why_it_matters: z.string().catch(''),
   deep_analysis: z.string().catch(''),
@@ -299,6 +314,7 @@ export async function analyzeOpportunitySignal(
   title: string,
   content: string,
   url: string,
+  publishedAt?: string | null,
 ): Promise<OpportunitySignalAnalysis> {
   requireAnthropic()
 
@@ -308,7 +324,7 @@ export async function analyzeOpportunitySignal(
         model: MODEL,
         max_tokens: maxTokens,
         system: SYSTEM,
-        messages: [{ role: 'user', content: userPrompt(title, content, url) }],
+        messages: [{ role: 'user', content: userPrompt(title, content, url, publishedAt) }],
       }),
       undefined,
       'analyzeOpportunitySignal',

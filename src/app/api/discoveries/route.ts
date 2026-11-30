@@ -10,7 +10,7 @@ import { type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
 import { normalizeDiscoveryKind } from '@/lib/discoveries/kind'
-import { DISCOVERY_BOARD_STATUSES, WORK_STATUSES, GEOS, WORK_CATEGORIES } from '@/lib/vocab'
+import { DISCOVERY_BOARD_STATUSES, WORK_STATUSES, GEOS, WORK_CATEGORIES, KEY_DATE_KINDS } from '@/lib/vocab'
 import { makeProjectKey } from '@/lib/discoveries/project-key'
 import { CONSUMING_STATUSES, type WorkStatus } from '@/lib/types'
 import { loadLandsOn } from '@/lib/firm-pool/reasons'
@@ -62,6 +62,7 @@ const LIST_COLUMNS =
   'buyer_committed, programmatic_scope, ' +
   'verified_principal, excavation_status, deployment_horizon, intent_evidence, entitlement_evidence, ' +
   'work_status, work_reason, worked_at, reviewed_at, re_arm_at, ' +
+  'key_date, key_date_kind, key_date_evidence, approval_stage, ' +
   'status, promoted_to_opportunity_id'
 
 export async function GET(request: NextRequest) {
@@ -122,9 +123,11 @@ export async function GET(request: NextRequest) {
   }
   const discoveryKind = discoveryKinds.filter(Boolean)
   // Sort: 'combined' (blended fit×deal, default) | 'score' (raw discovery_score)
-  // | 'date' | 're_arm' (soonest re-arm first, undated holds last — bench view).
+  // | 'date' | 're_arm' (soonest re-arm first, undated holds last — bench view)
+  // | 'key_date' (rows whose key date is still ahead, soonest first; then the
+  //   rest — undated or already past — by combined score).
   const sortParam  = sp.get('sort_by')
-  const sortBy     = sortParam === 'date' ? 'date' : sortParam === 'score' ? 'score' : sortParam === 're_arm' ? 're_arm' : sortParam === 'created_at' ? 'created_at' : 'combined'
+  const sortBy     = sortParam === 'date' ? 'date' : sortParam === 'score' ? 'score' : sortParam === 're_arm' ? 're_arm' : sortParam === 'created_at' ? 'created_at' : sortParam === 'key_date' ? 'key_date' : 'combined'
   // Row-creation window (2026-08-27): "what did today's runs save" used to
   // require paginating every row and filtering client-side. These filter on
   // created_at (when WE saved it), unlike date_from/date_to (article pub date).
@@ -174,11 +177,26 @@ export async function GET(request: NextRequest) {
 
   // Exact count, not estimated: `total` is how a paging consumer knows whether
   // it has seen everything, so an estimate is worse than useless there.
+  const todayIso = new Date().toISOString().slice(0, 10)
+  // `phase` only matters for sort_by=key_date, which is served as two ordered
+  // slices (PostgREST cannot order by "is the date still ahead"): 'upcoming' =
+  // key_date today or later, soonest first; 'rest' = undated or past.
+  const build = (phase: 'all' | 'upcoming' | 'rest') => {
   let query = getSupabaseAdmin()
     .from('discoveries')
     .select(LIST_COLUMNS, { count: 'exact' })
 
-  if (sortBy === 'created_at') {
+  if (phase === 'upcoming') {
+    query = query
+      .gte('key_date', todayIso)
+      .order('key_date', { ascending: true })
+      .order('combined_score', { ascending: false, nullsFirst: false })
+  } else if (phase === 'rest') {
+    query = query
+      .or(`key_date.is.null,key_date.lt.${todayIso}`)
+      .order('combined_score', { ascending: false, nullsFirst: false })
+      .order('date_published', { ascending: false, nullsFirst: false })
+  } else if (sortBy === 'created_at') {
     query = query.order('created_at', { ascending: false })
   } else if (sortBy === 're_arm') {
     // Ascending with nulls LAST: overdue re-arms first, undated holds at the end.
@@ -244,9 +262,43 @@ export async function GET(request: NextRequest) {
   if (hideDisq && !fitTier) query = query.or('fit_tier.is.null,fit_tier.neq.disqualified')
   if (search)        query = query.or(`title.ilike.%${search}%,brief_summary.ilike.%${search}%`)
 
-  query = query.range(offset, offset + limit - 1)
+  return query
+  }
 
-  const { data, error, count } = await query
+  let data: unknown[] | null = null
+  let error: { code?: string; message: string } | null = null
+  let count: number | null = null
+  if (sortBy === 'key_date') {
+    // Two slices stitched into one page. A range past the end of a slice is a
+    // PostgREST 416 (PGRST103) — read as "nothing there", not as a failure.
+    const pastEnd = (e: { code?: string } | null) => e?.code === 'PGRST103'
+    const head = await build('upcoming').range(0, 0)
+    const upcomingCount = head.error ? 0 : head.count ?? 0
+    error = head.error && !pastEnd(head.error) ? head.error : null
+    const rows: unknown[] = []
+    if (!error && offset < upcomingCount) {
+      const up = await build('upcoming').range(offset, Math.min(offset + limit, upcomingCount) - 1)
+      if (up.error && !pastEnd(up.error)) error = up.error
+      rows.push(...(up.data ?? []))
+    }
+    if (!error) {
+      const restOffset = Math.max(0, offset - upcomingCount)
+      const want = limit - rows.length
+      // Always query the rest slice (at least one row) so `total` is exact.
+      const rest = await build('rest').range(restOffset, restOffset + Math.max(want, 1) - 1)
+      if (rest.error && !pastEnd(rest.error)) error = rest.error
+      if (want > 0) rows.push(...(rest.data ?? []).slice(0, want))
+      const restCount = rest.count ?? (pastEnd(rest.error) ? (await build('rest').range(0, 0)).count ?? 0 : 0)
+      count = upcomingCount + restCount
+    }
+    data = rows
+  } else {
+    const res = await build('all').range(offset, offset + limit - 1)
+    data = res.data
+    error = res.error
+    count = res.count
+  }
+
 
   if (error) {
     console.error('[discoveries] error:', error.message)
@@ -306,6 +358,11 @@ const CreateDiscoveryBody = z
     address: z.string().optional(),
     sponsor: z.string().optional(),
     work_categories: z.array(z.enum(WORK_CATEGORIES)).optional(),
+    // The key date (2026-11-30): the next public date a named party has to
+    // present, submit, be heard or launch — read by hand from the source.
+    key_date: z.string().regex(ISO_DATE, 'key_date must be YYYY-MM-DD').optional(),
+    key_date_kind: z.enum(KEY_DATE_KINDS, { errorMap: () => ({ message: `key_date_kind must be one of: ${KEY_DATE_KINDS.join(' | ')}` }) }).optional(),
+    key_date_evidence: z.string().optional(),
     work_status: z.enum(WORK_STATUSES, { errorMap: () => ({ message: `work_status must be one of: ${WORK_STATUSES.join(' | ')}` }) }).default('held'),
     status: z.enum(DISCOVERY_BOARD_STATUSES, { errorMap: () => ({ message: `status must be one of: ${DISCOVERY_BOARD_STATUSES.join(' | ')}` }) }).default('active'),
   })
@@ -406,6 +463,11 @@ export async function POST(request: NextRequest) {
   if (body.discovery_kind) row.discovery_kind = normalizeDiscoveryKind(body.discovery_kind)
   if (body.sponsor) row.developer = body.sponsor.trim()
   if (body.work_categories?.length) row.work_categories = body.work_categories
+  if (body.key_date) {
+    row.key_date = body.key_date
+    row.key_date_kind = body.key_date_kind ?? 'other'
+    if (body.key_date_evidence?.trim()) row.key_date_evidence = body.key_date_evidence.trim()
+  }
   if (body.address) {
     // The filing identity: dedup future ingested articles about the same
     // project onto this row (address + city 'New York' for NY filings).

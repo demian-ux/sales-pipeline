@@ -130,6 +130,13 @@ create table if not exists discoveries (
 
   -- Event-type gate + project identity + CRM cross-reference (2026-06-25).
   signal_type                text,                          -- new_development | approval_filing | … | transaction | financing | … (lib/discoveries/signal-type.ts)
+  -- Key date (migrations/2026-11-30b_key_dates.sql): the next public date on
+  -- which a party named in the article has to present, submit, be heard or
+  -- launch. NULL when the article gives none — never inferred.
+  key_date                   date,
+  key_date_kind              text,                          -- hearing | approval | bid_due | presentation | sales_launch | opening | delivery | other
+  key_date_evidence          text,                          -- the sentence the date came from
+  approval_stage             text,                          -- approval_filing only: first_hearing | deferred | approved | unknown (stored, not scored)
   project_name               text,                          -- canonical development name extracted by the analyzer, if stated
   project_key                text,                          -- normalize(project_name)|normalize(city); app-level dedup key
   already_engaged            boolean not null default false,-- developer/actor matched a Company already in the CRM roster
@@ -207,6 +214,7 @@ create index if not exists idx_discoveries_tier    on discoveries(signal_tier);
 create index if not exists idx_discoveries_combined on discoveries(combined_score desc);
 create index if not exists idx_discoveries_fit_tier on discoveries(fit_tier);
 create index if not exists idx_discoveries_signal_type on discoveries(signal_type);
+create index if not exists idx_discoveries_key_date on discoveries(key_date) where key_date is not null;
 create index if not exists idx_discoveries_project_key on discoveries(project_key);
 create index if not exists idx_discoveries_engaged    on discoveries(already_engaged);
 create index if not exists idx_discoveries_kind       on discoveries(discovery_kind);

@@ -90,6 +90,21 @@ const WORK_CATEGORY_LABELS: Record<string, string> = {
   experiential:       'Experiential',
 }
 
+const KEY_DATE_KIND_LABELS: Record<string, string> = {
+  hearing: 'hearing', approval: 'decision', bid_due: 'bids due', presentation: 'presentation',
+  sales_launch: 'sales launch', opening: 'opening', delivery: 'delivery', other: 'key date',
+}
+
+// "14 Jan 2027 · hearing · 45 days left". Days are whole calendar days (UTC).
+function keyDateChip(iso: string, kind?: string | null): { label: string; days: number; past: boolean } {
+  const [y, m, day] = iso.slice(0, 10).split('-').map(Number)
+  const now = new Date()
+  const days = Math.round((Date.UTC(y, m - 1, day) - Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) / 86_400_000)
+  const date = new Date(Date.UTC(y, m - 1, day)).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  const left = days < 0 ? `${-days}d ago` : days === 0 ? 'today' : days === 1 ? '1 day left' : `${days} days left`
+  return { label: `${date} · ${KEY_DATE_KIND_LABELS[kind ?? 'other'] ?? 'key date'} · ${left}`, days, past: days < 0 }
+}
+
 export default function DiscoveryCard({
   discovery: d,
   selected,
@@ -106,6 +121,7 @@ export default function DiscoveryCard({
   const tier = TIER_META[discoveryTier(d.discovery_score, d.signal_tier)]
 
   const isOpp = d.discovery_kind === 'opportunity_signal'
+  const keyDate = d.key_date ? keyDateChip(d.key_date, d.key_date_kind) : null
   const targetFirms = d.suggested_target_firms ?? []
   const principal = d.verified_principal ?? null
   const reArmed =
@@ -236,6 +252,25 @@ export default function DiscoveryCard({
       {/* Fit tier + signal tier + facets */}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         {d.fit_tier && <FitTierBadge tier={d.fit_tier} score={isOpp ? d.opportunity_score : d.icp_fit_score} scoreLabel={isOpp ? 'Opportunity' : undefined} />}
+        {/* Key date — the next public date a named party has to present,
+            submit, be heard or launch: the date a mail would have to beat. */}
+        {keyDate && (
+          <span
+            title={d.key_date_evidence ?? undefined}
+            style={{
+              fontSize: 10.5,
+              fontWeight: 600,
+              color: keyDate.past ? 'var(--ink-3)' : keyDate.days <= 14 ? 'var(--red)' : 'var(--accent)',
+              background: keyDate.past ? 'var(--surface-2)' : 'var(--accent-dim)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--r-xs)',
+              padding: '2px 6px',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {keyDate.label}
+          </span>
+        )}
         {/* CRM firm badge. already_engaged = a live relationship (the firm
             replied, is in nurture or is a client) — the row sits in the
             existing-account view. A name without the flag is a firm we hold in

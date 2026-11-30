@@ -18,6 +18,7 @@ import { segmentToSector, getSegmentConfig } from './opportunity-segments'
 import { geoFit, OUT_OF_GEO_SCORE_CAP, regionToGeo } from './target-geo'
 import { isDropSignalType } from './signal-type'
 import { gate0Reason } from './gate0'
+import { cleanKeyDate, cleanApprovalStage, reasonFirmNames } from './key-date'
 import { makeProjectKey } from './project-key'
 import { findPriorDiscovery, hasInheritedVerdict, noteDuplicateUrl } from './dedup'
 import { loadRelationshipRoster } from './roster-match'
@@ -425,7 +426,8 @@ type ProcessResult = 'saved_strong' | 'saved_watchlist' | 'archived' | 'error'
 // Throws on analysis failure — the caller records 'failed' (retryable).
 async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, roster: CompanyRoster, pool: PoolFirmRef[], seenProjectKeys: Set<string>): Promise<ProcessResult> {
   const supabase = getSupabaseAdmin()
-  const analysis = await analyzeArticle(article.title, article.content, article.link)
+  const publishedAt = article.pubDate ? safeIsoDate(article.pubDate) : null
+  const analysis = await analyzeArticle(article.title, article.content, article.link, publishedAt)
 
   let discoveryScore = computeDiscoveryScore(analysis.scores)
   let tier: DiscoverySignalTier = analysis.signal_tier ?? scoreToTier(discoveryScore)
@@ -535,9 +537,10 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
   })
 
   const crmColumns = engagementColumns(crm, gate0)
+  const keyDate = cleanKeyDate(analysis, publishedAt)
   const { data: saved, error } = await insertDiscovery(supabase, {
     title: analysis.title || article.title,
-    date_published: article.pubDate ? safeIsoDate(article.pubDate) : null,
+    date_published: publishedAt,
     source: article.sourceName,
     source_url: resolvedUrl,
     source_type: 'rss',
@@ -588,6 +591,11 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     // (2026-07-06 / gate-0 2026-08-04 / by relationship 2026-11-30)
     ...crmColumns,
 
+    // The date a mail would have to beat, validated in code (key-date.ts), and
+    // the stage of an approval filing (stored, not scored).
+    ...keyDate,
+    approval_stage: cleanApprovalStage(analysis.approval_stage, analysis.signal_type),
+
     // ICP-fit layer (combined_score is DB-generated — never inserted)
     tenure:                   analysis.tenure,
     has_for_sale_residential: analysis.has_for_sale_residential,
@@ -631,16 +639,26 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     return 'archived'
   }
 
-  // A reason to write, stored on every pool firm the article names (the named
-  // firms, plus the developer and the architect on this lane). Not for rows
-  // gate-0 rejected — those never reach a mail.
+  // A reason to write, stored on the pool firms the signal is about: normally
+  // every firm the article names (plus the developer and the architect); for
+  // the firm-subject types, the winner / the focus-geo finalists / the incoming
+  // brokerage / the developer and architect of record (key-date.ts). Not for
+  // rows gate-0 rejected — those never reach a mail.
   if (saved?.id && crmColumns.work_status !== 'rejected') {
     await saveSignalReasons(supabase, pool, saved.id, {
-      names: [...namedFirms.map((f) => f.firm), analysis.developer, analysis.architect],
+      ...reasonFirmNames({
+        signal_type: analysis.signal_type,
+        named_firms: namedFirms,
+        developer: analysis.developer,
+        architect: analysis.architect,
+        subject_firms: analysis.subject_firms,
+      }),
       reason: analysis.title || article.title,
       project_name: analysis.project_name,
       project_city: analysis.city,
       source_url: resolvedUrl,
+      key_date: keyDate.key_date,
+      key_date_kind: keyDate.key_date_kind,
     })
   }
 
@@ -663,7 +681,8 @@ async function processOpportunitySignal(
   seenProjectKeys: Set<string>,
 ): Promise<ProcessResult> {
   const supabase = getSupabaseAdmin()
-  const analysis = await analyzeOpportunitySignal(article.title, article.content, article.link)
+  const publishedAt = article.pubDate ? safeIsoDate(article.pubDate) : null
+  const analysis = await analyzeOpportunitySignal(article.title, article.content, article.link, publishedAt)
 
   // Not a real upstream demand signal (named/awarded design team, not a
   // demand-creating event, or off-segment) — record and drop, never inserted.
@@ -796,9 +815,10 @@ async function processOpportunitySignal(
   }))
 
   const crmColumns = engagementColumns(crm, gate0)
+  const keyDate = cleanKeyDate(analysis, publishedAt)
   const { data: saved, error } = await insertDiscovery(supabase, {
     title: analysis.title || article.title,
-    date_published: article.pubDate ? safeIsoDate(article.pubDate) : null,
+    date_published: publishedAt,
     source: article.sourceName,
     source_url: resolvedUrl,
     source_type: 'rss',
@@ -845,6 +865,7 @@ async function processOpportunitySignal(
     project_name: analysis.event_name,
     project_key: projectKey,
     ...crmColumns,
+    ...keyDate,
     fit_tier: fitTier,
     fit_reason: opp.fit_reason,
 
@@ -873,6 +894,8 @@ async function processOpportunitySignal(
       project_name: analysis.event_name,
       project_city: analysis.city,
       source_url: resolvedUrl,
+      key_date: keyDate.key_date,
+      key_date_kind: keyDate.key_date_kind,
     })
   }
   console.log(`[ingest] Saved OPPORTUNITY ${tier === 'strong_opportunity' ? 'STRONG' : 'WATCHLIST'} [${cfg.label}]${engaged ? ` [engaged: ${engaged.company_name}]` : ''}: "${article.title.slice(0, 60)}"`)

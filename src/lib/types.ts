@@ -439,6 +439,10 @@ export type SignalType =
   | 'branded_partnership'   // branded-residence or hospitality-operator deal on a NEW development
   | 'redesign'              // major redesign / repositioning of an in-progress development
   | 'capital_event'         // fund close / dev-intent acquisition / portfolio expansion / new dev arm — fires EARLIER than a launch, before an incumbent visualizer exists. KEEP only when forward development intent is stated (see intent_evidence); otherwise the analyzer emits transaction/financing.
+  | 'commission_won'        // a design firm publicly selected for a commission (hotel, tower, campus, masterplan). The SUBJECT is the firm; the project may be anywhere.
+  | 'competition_shortlist' // firms named finalists in a PAID competition, or a shortlist with a dated design presentation
+  | 'sales_team_change'     // a new-development brokerage / launch agency appointed to, or replacing another on, a building that is selling
+  | 'board_deferral'        // a planning / design-review / landmarks board defers a project or sends it back for redesign
   // DROP — no future imagery window, wrong actor, or not a project
   | 'transaction'           // resale / unit sale / portfolio or land trade
   | 'financing'             // loan / refi / recap / construction financing
@@ -665,6 +669,14 @@ export interface Discovery extends DiscoveryScoreBreakdown {
   // Computed by the discovery routes from firm_reasons (not a column): the pool
   // firms this discovery gives a reason to write to.
   lands_on?: LandsOnFirm[]
+  // The key date (2026-11-30): the next public date on which a party named in
+  // the article has to present, submit, be heard or launch. Null when the
+  // article gives none — never inferred, never the publication date.
+  key_date?: string | null
+  key_date_kind?: KeyDateKind | null
+  key_date_evidence?: string | null       // the sentence the date came from
+  // approval_filing only: first_hearing | deferred | approved | unknown. Stored, not scored.
+  approval_stage?: 'first_hearing' | 'deferred' | 'approved' | 'unknown' | null
 
   // ICP-fit layer — all optional so legacy (pre-migration) rows type-check.
   tenure?: Tenure

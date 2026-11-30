@@ -513,6 +513,13 @@ export default function DiscoveriesPage() {
                 >
                   Date
                 </button>
+                <button
+                  className={`seg-btn ${filters.sort_by === 'key_date' ? 'active' : ''}`}
+                  onClick={() => setFilters((f) => ({ ...f, sort_by: 'key_date' }))}
+                  title="Por fecha — signals with a public date still ahead (hearing, bid deadline, presentation, launch), soonest first"
+                >
+                  Key date
+                </button>
               </div>
             </div>
           </div>
