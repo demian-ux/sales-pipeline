@@ -44,6 +44,13 @@ create table if not exists sources (
   consecutive_failures integer not null default 0,
   health               text not null default 'ok',  -- ok | degraded | dead
   last_error           text,
+  -- Sources read by hand (migrations/2026-11-30d_manual_sources.sql). For
+  -- source_type = 'manual': never fetched by ingestion; each reading is stamped
+  -- by POST /api/sources/{id}/checked.
+  check_every_days     integer,                     -- how often to read it (default 7 in the app)
+  last_checked_at      timestamptz,
+  last_checked_note    text,                        -- what the reader saw
+  last_found           integer,                     -- signals that reading produced
   created_at  timestamptz not null default now()
 );
 

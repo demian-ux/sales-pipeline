@@ -1,6 +1,9 @@
 // GET /api/discoveries — list with filters (ported from Terminal's
 // /api/opportunities). Returns the Discovery rows the feed page renders.
-// POST /api/discoveries — manual creation (2026-07-28). Out-of-feed signals
+// POST /api/discoveries — manual creation (2026-07-28; widened 2026-11-30 for
+// signals read by hand: kind, signal_type, key_date*, approval_stage, city,
+// project_name and firm_names, which stores a reason on each named pool firm).
+// Out-of-feed signals
 // (agent research runs, manual sweeps, the migrated bench ledger) enter the
 // same machinery as ingested rows: work_status/re_arm_at and the board's
 // auto-re-arm apply to them identically.
@@ -13,7 +16,11 @@ import { normalizeDiscoveryKind } from '@/lib/discoveries/kind'
 import { DISCOVERY_BOARD_STATUSES, WORK_STATUSES, GEOS, WORK_CATEGORIES, KEY_DATE_KINDS } from '@/lib/vocab'
 import { makeProjectKey } from '@/lib/discoveries/project-key'
 import { CONSUMING_STATUSES, type WorkStatus } from '@/lib/types'
-import { loadLandsOn } from '@/lib/firm-pool/reasons'
+import { loadLandsOn, loadPoolRefs, insertSignalReasons } from '@/lib/firm-pool/reasons'
+import { SIGNAL_TYPE_LABELS } from '@/lib/discoveries/signal-type'
+import { APPROVAL_STAGES } from '@/lib/discoveries/key-date'
+import type { SignalType } from '@/lib/types'
+import { entityMatches } from '@/lib/discoveries/engagement'
 
 // Every query param this route understands. An unknown param is a 400, not a
 // silent no-op: `?kind=upstream_signal` used to be ignored, so a run that asked
@@ -332,6 +339,8 @@ export async function GET(request: NextRequest) {
 // been looked at), worked_at only when the work_status is consuming.
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+const KIND_VALUES = ['project_launch', 'opportunity_signal', 'upstream_signal', 'offering_plan', 'permit_filing'] as const
+const SIGNAL_TYPES = Object.keys(SIGNAL_TYPE_LABELS) as [SignalType, ...SignalType[]]
 
 const CreateDiscoveryBody = z
   .object({
@@ -354,7 +363,20 @@ const CreateDiscoveryBody = z
     // API, so accepted plans enter here with discovery_kind='offering_plan':
     // address+sponsor become the dedup identity, work_categories the value-lane
     // join key (offering plans match new_dev_marketing + development).
-    discovery_kind: z.enum(['project_launch', 'opportunity_signal', 'upstream_signal', 'offering_plan', 'permit_filing']).optional(),
+    discovery_kind: z.enum(KIND_VALUES).optional(),
+    // `kind` is the spelling GET uses for the filter and returns on every row;
+    // it was rejected here until 2026-11-30. Same values as discovery_kind.
+    kind: z.enum(KIND_VALUES).optional(),
+    // The event behind the signal (2026-11-30) — same vocabulary the analyzer
+    // writes. approval_stage only goes with approval_filing.
+    signal_type: z.enum(SIGNAL_TYPES, { errorMap: () => ({ message: `signal_type must be one of: ${SIGNAL_TYPES.join(' | ')}` }) }).optional(),
+    approval_stage: z.enum(APPROVAL_STAGES, { errorMap: () => ({ message: `approval_stage must be one of: ${APPROVAL_STAGES.join(' | ')}` }) }).optional(),
+    // The firms the signal names. Each one that matches a pool firm gets a
+    // reason to write (firm_reasons) — the response lists them in lands_on.
+    firm_names: z.array(z.string().min(1)).max(25, 'firm_names: at most 25').optional(),
+    // Where the project is and what it is called — they travel onto the reasons.
+    city: z.string().optional(),
+    project_name: z.string().optional(),
     address: z.string().optional(),
     sponsor: z.string().optional(),
     work_categories: z.array(z.enum(WORK_CATEGORIES)).optional(),
@@ -404,6 +426,13 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: `${field}: ${issue?.message ?? 'invalid'}` }, { status: 400 })
   }
   const body = { ...parsed.data, url: parsed.data.url ?? parsed.data.source_url }
+  if (body.kind && body.discovery_kind && normalizeDiscoveryKind(body.kind) !== normalizeDiscoveryKind(body.discovery_kind)) {
+    return Response.json({ error: `kind (${body.kind}) and discovery_kind (${body.discovery_kind}) disagree — send one` }, { status: 400 })
+  }
+  if (body.approval_stage && body.signal_type !== 'approval_filing') {
+    return Response.json({ error: 'approval_stage only applies when signal_type is approval_filing' }, { status: 400 })
+  }
+  const discoveryKind = body.discovery_kind ?? body.kind
   const supabase = getSupabaseAdmin()
 
   // Soft dedup against ACTIVE rows: identical title (case-insensitive) or
@@ -460,7 +489,10 @@ export async function POST(request: NextRequest) {
   if (body.category) row.sector = body.category
   if (body.geo) row.geo = body.geo
   if (body.icp_fit_score !== undefined) row.icp_fit_score = body.icp_fit_score
-  if (body.discovery_kind) row.discovery_kind = normalizeDiscoveryKind(body.discovery_kind)
+  if (discoveryKind) row.discovery_kind = normalizeDiscoveryKind(discoveryKind)
+  if (body.signal_type) row.signal_type = body.signal_type
+  if (body.approval_stage) row.approval_stage = body.approval_stage
+  if (body.city?.trim()) row.city = body.city.trim()
   if (body.sponsor) row.developer = body.sponsor.trim()
   if (body.work_categories?.length) row.work_categories = body.work_categories
   if (body.key_date) {
@@ -473,6 +505,9 @@ export async function POST(request: NextRequest) {
     // project onto this row (address + city 'New York' for NY filings).
     row.project_name = body.address.trim()
     row.project_key = makeProjectKey(body.address, body.geo === 'nyc' ? 'New York' : null)
+  } else if (body.project_name?.trim()) {
+    row.project_name = body.project_name.trim()
+    row.project_key = makeProjectKey(body.project_name, body.city ?? null)
   }
 
   const { data, error } = await supabase.from('discoveries').insert(row).select().single()
@@ -493,5 +528,42 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: error.message }, { status: 500 })
   }
 
-  return Response.json({ discovery: data }, { status: 201 })
+  // Reasons to write (2026-11-30): each named firm that is in the pool gets a
+  // signal reason from this discovery — unless it enters already rejected.
+  // Additive: a failure is reported in the response, the discovery stands.
+  let landsOn: unknown[] = []
+  let reasonErrors: string[] = []
+  let unmatched: string[] = []
+  if (body.firm_names?.length && ws !== 'rejected') {
+    try {
+      const pool = await loadPoolRefs(supabase)
+      const result = await insertSignalReasons(supabase, pool, body.firm_names, {
+        discovery_id: data.id,
+        reason: body.title.trim(),
+        project_name: (row.project_name as string | undefined) ?? null,
+        project_city: body.city ?? null,
+        key_date: body.key_date ?? null,
+        key_date_kind: body.key_date ? body.key_date_kind ?? 'other' : null,
+        source_url: body.url ?? null,
+        created_by: 'run',
+      })
+      reasonErrors = result.errors
+      landsOn = (await loadLandsOn(supabase, [data.id], { withTouches: true })).get(data.id) ?? []
+      const landed = new Set(result.firms.map((f) => f.name))
+      // Names that matched no contactable pool firm — said out loud, so a run
+      // knows which firms still have to be added to the pool.
+      unmatched = body.firm_names.filter((n) => ![...landed].some((l) => entityMatches(n, l)))
+    } catch (err) {
+      reasonErrors = [err instanceof Error ? err.message : String(err)]
+    }
+  }
+
+  return Response.json(
+    {
+      discovery: { ...data, kind: data.discovery_kind, lands_on: landsOn },
+      ...(body.firm_names?.length ? { firm_names_unmatched: unmatched } : {}),
+      ...(reasonErrors.length ? { reason_errors: reasonErrors } : {}),
+    },
+    { status: 201 },
+  )
 }

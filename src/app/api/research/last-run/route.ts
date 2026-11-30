@@ -5,16 +5,22 @@
 //   {
 //     last_run:        the most recent finished run (any mode),
 //     last_by_mode:    latest finished run per discovery mode,
-//     sources_health:  every source whose health <> 'ok' (needs the 2026-08-25
+//     sources_health:  every feed whose health <> 'ok' (needs the 2026-08-25
 //                      source_health migration; [] with a note until applied),
-//     sources_summary: { active, ok, unhealthy } — so an empty sources_health
-//                      reads as "all N feeds ok", not "health isn't recorded",
+//                      PLUS every source read by hand that is due for a reading
+//                      (source_type 'manual', health 'due', with
+//                      days_since_checked / check_every_days / last_checked_note),
+//     sources_summary: { active, ok, unhealthy, manual, manual_due } — the
+//                      first three count feeds only, so an empty
+//                      sources_health reads as "all N feeds ok and nothing to
+//                      read by hand", not "health isn't recorded",
 //   }
 // Each run report: mode, status, started/finished, duration_seconds, counters,
 // failed_sources (the red-banner list), errors.
 
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
 import { cleanupStaleRuns } from '@/lib/discoveries/run-manager'
+import { manualSourceState } from '@/lib/discoveries/manual-sources'
 
 interface RunRow {
   id: string
@@ -75,22 +81,61 @@ export async function GET() {
     if (!lastByMode[mode]) lastByMode[mode] = report(run)
   }
 
-  // Sources whose health is degraded/dead. Tolerate the pre-migration schema.
+  // Feeds whose health is degraded/dead, plus the sources read by hand that
+  // are due (2026-11-30) — so a block that opens with supply health sees both.
+  // Tolerates the pre-migration schemas.
   let sourcesHealth: unknown[] = []
-  let sourcesSummary: { active: number; ok: number; unhealthy: number } | undefined
+  let sourcesSummary: { active: number; ok: number; unhealthy: number; manual: number; manual_due: number } | undefined
   let healthNote: string | undefined
-  const { data: activeSources, error: healthErr } = await supabase
+  const HEALTH_COLUMNS = 'id, name, url, source_type, discovery_kind, active, health, consecutive_failures, last_success_at, last_failure_at, last_error'
+  let { data: activeSources, error: healthErr } = await supabase
     .from('sources')
-    .select('id, name, url, discovery_kind, active, health, consecutive_failures, last_success_at, last_failure_at, last_error')
+    .select(`${HEALTH_COLUMNS}, check_every_days, last_checked_at, last_checked_note, last_found`)
     .eq('active', true)
+  if (healthErr?.code === '42703') {
+    // The manual-reading columns may be the missing ones: retry without them.
+    const retry = await supabase.from('sources').select(HEALTH_COLUMNS).eq('active', true)
+    if (!retry.error) {
+      activeSources = retry.data as typeof activeSources
+      healthErr = null
+      healthNote = 'Manual-source columns missing — apply supabase/migrations/2026-11-30d_manual_sources.sql'
+    }
+  }
   if (healthErr) {
     healthNote = healthErr.code === '42703'
       ? 'Source health columns missing — apply supabase/migrations/2026-08-25_source_health.sql'
       : healthErr.message
   } else {
     const all = activeSources ?? []
-    sourcesHealth = all.filter((s) => s.health !== 'ok')
-    sourcesSummary = { active: all.length, ok: all.length - sourcesHealth.length, unhealthy: sourcesHealth.length }
+    const feeds = all.filter((s) => s.source_type !== 'manual')
+    const manual = all.filter((s) => s.source_type === 'manual')
+    const unhealthy = feeds.filter((s) => s.health !== 'ok')
+    const manualDue = manual
+      .map((s) => ({ s, state: manualSourceState(s) }))
+      .filter(({ state }) => state.due)
+      .map(({ s, state }) => ({
+        id: s.id,
+        name: s.name,
+        url: s.url,
+        source_type: 'manual',
+        discovery_kind: s.discovery_kind,
+        active: s.active,
+        // Not a feed failure: it is simply time to read it again.
+        health: 'due',
+        check_every_days: state.check_every_days,
+        days_since_checked: state.days_since_checked,
+        last_checked_at: s.last_checked_at ?? null,
+        last_checked_note: s.last_checked_note ?? null,
+        last_found: s.last_found ?? null,
+      }))
+    sourcesHealth = [...unhealthy, ...manualDue]
+    sourcesSummary = {
+      active: feeds.length,
+      ok: feeds.length - unhealthy.length,
+      unhealthy: unhealthy.length,
+      manual: manual.length,
+      manual_due: manualDue.length,
+    }
   }
 
   return Response.json({

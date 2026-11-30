@@ -1,6 +1,6 @@
 // GET   /api/sources/[id] — one source with its health.
 // PATCH /api/sources/[id] — edit url / name / active / discovery_kind /
-//   sort_order / region / sector. A changed URL is test-fetched first and the
+//   sort_order / region / sector / check_every_days. A changed URL is test-fetched first and the
 //   edit rejected if it doesn't respond/parse (skip_validation: true overrides).
 //   A successful URL change also resets the health counters — the new endpoint
 //   deserves a clean slate.
@@ -34,6 +34,7 @@ const PatchBody = z.object({
   sector:          z.string().nullable().optional(),
   active:          z.boolean().optional(),
   sort_order:      z.number().int().optional(),
+  check_every_days: z.number().int().min(1).max(365).nullable().optional(),
   skip_validation: z.boolean().default(false),
 }).strict()
 
@@ -63,6 +64,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (b.sector !== undefined)         update.sector = b.sector
   if (b.active !== undefined)         update.active = b.active
   if (b.sort_order !== undefined)     update.sort_order = b.sort_order
+  if (b.check_every_days !== undefined) update.check_every_days = b.check_every_days
 
   let probe: { ok: boolean; items?: number; error?: string } | null = null
   if (b.url !== undefined && b.url !== current.url) {

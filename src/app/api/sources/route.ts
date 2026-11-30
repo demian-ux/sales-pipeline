@@ -3,7 +3,10 @@
 //   ?health=ok|degraded|dead.
 // POST /api/sources — create a source. The URL is test-fetched first and the
 //   create is rejected if it doesn't respond/parse (pass skip_validation: true
-//   to override — e.g. a feed that blocks non-Vercel IPs).
+//   to override — e.g. a feed that blocks non-Vercel IPs). A source read by
+//   hand (source_type 'manual': a board agenda, a portal, a PDF list) is never
+//   test-fetched and never ingested; give it check_every_days and stamp each
+//   reading with POST /api/sources/{id}/checked.
 //
 // Exists so the next moved RSS endpoint gets fixed from the sandbox by API,
 // not by opening the UI.
@@ -56,6 +59,8 @@ const CreateBody = z.object({
   sector:          z.string().optional(),
   active:          z.boolean().default(true),
   sort_order:      z.number().int().optional(),
+  // Sources read by hand (source_type 'manual'): how often to read them.
+  check_every_days: z.number().int().min(1).max(365).optional(),
   // Escape hatch: save without the test fetch (documented reason in the 400).
   skip_validation: z.boolean().default(false),
 }).strict()
@@ -95,6 +100,7 @@ export async function POST(request: Request) {
       sector: b.sector ?? null,
       active: b.active,
       ...(b.sort_order !== undefined ? { sort_order: b.sort_order } : {}),
+      ...(b.check_every_days !== undefined ? { check_every_days: b.check_every_days } : {}),
     })
     .select()
     .single()

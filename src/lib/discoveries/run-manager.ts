@@ -67,6 +67,8 @@ export async function loadActiveSources(mode: DiscoveryKind): Promise<{ sources:
     .from('sources')
     .select('name, url, source_type')
     .eq('active', true)
+    // Sources read by hand (board agendas, portals) are not feeds: never fetch them.
+    .neq('source_type', 'manual')
     .eq('discovery_kind', mode)
     .order('sort_order', { ascending: true })
 
@@ -78,9 +80,11 @@ export async function loadActiveSources(mode: DiscoveryKind): Promise<{ sources:
       .from('sources')
       .select('name, url, source_type')
       .eq('active', true)
+    // Sources read by hand (board agendas, portals) are not feeds: never fetch them.
+    .neq('source_type', 'manual')
       .order('sort_order', { ascending: true })
     if (!legacy.error) return { sources: legacy.data ?? [] }
-    const noOrder = await supabase.from('sources').select('name, url, source_type').eq('active', true)
+    const noOrder = await supabase.from('sources').select('name, url, source_type').eq('active', true).neq('source_type', 'manual')
     return noOrder.error ? { error: noOrder.error.message } : { sources: noOrder.data ?? [] }
   }
 
@@ -89,6 +93,8 @@ export async function loadActiveSources(mode: DiscoveryKind): Promise<{ sources:
     .from('sources')
     .select('name, url, source_type')
     .eq('active', true)
+    // Sources read by hand (board agendas, portals) are not feeds: never fetch them.
+    .neq('source_type', 'manual')
     .eq('discovery_kind', mode)
   return noOrder.error ? { error: noOrder.error.message } : { sources: noOrder.data ?? [] }
 }

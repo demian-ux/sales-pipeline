@@ -1,4 +1,8 @@
 import SettingsClient from '@/components/settings/SettingsClient'
+import ManualSources from '@/components/settings/ManualSources'
+
+// The manual-sources panel reads the database on every visit.
+export const dynamic = 'force-dynamic'
 
 export default function SettingsPage() {
   return (
@@ -11,6 +15,7 @@ export default function SettingsPage() {
         </div>
       </div>
       <SettingsClient />
+      <ManualSources />
     </div>
   )
 }
