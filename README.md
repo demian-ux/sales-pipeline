@@ -70,9 +70,14 @@ API from a sandbox; the sections below document what that surface covers.
 - `POST /api/discoveries` (manual entry) — required: `title`, `source`,
   `work_reason` (the why-benched line; no silent parks). Optional: `url` (alias
   `source_url`), `brief_summary`, `category`, `geo`, `icp_fit_score`,
-  `re_arm_at`, `discovery_kind`, `address`, `sponsor`, `work_categories`,
-  `work_status` (default `held`), `status`. Unknown fields → 400 listing
-  `rejected_fields` + `accepted_fields`.
+  `re_arm_at`, `discovery_kind` (or `kind` — same values, accepted since
+  2026-11-30), `address`, `sponsor`, `work_categories`, `signal_type`,
+  `approval_stage` (only with `signal_type: approval_filing`), `key_date` +
+  `key_date_kind` + `key_date_evidence`, `city`, `project_name`, `firm_names`
+  (each name that matches a pool firm gets a reason to write — the response
+  carries `discovery.lands_on` and `firm_names_unmatched`), `work_status`
+  (default `held`), `status`. Unknown fields → 400 listing `rejected_fields` +
+  `accepted_fields`.
 - `GET /api/leads` filters: `email=` (exact), `followup_due=YYYY-MM-DD|today`
   (next_followup_date on/before), `updated_after=` (incremental cursor), plus
   the existing `stage`, `temperature`, `company`, `q`.
@@ -166,6 +171,52 @@ API from a sandbox; the sections below document what that surface covers.
   - `POST /api/discoveries/backfill { "mode": "off_geo", "window_days": 90 }`
     re-runs gate-0 on rows the old rule rejected as off-geo. Dry run unless
     `"dry_run": false`.
+
+- **Signals land on firms, and firms get reviewed without a signal
+  (2026-11-30).**
+  - `already_engaged` now means a LIVE relationship. Ingestion derives the
+    relationship from the pipeline stage of the leads at the matched firm
+    (`none | new_lead | contacted | replied | nurture | won | lost | dormant |
+    held`): only `replied | nurture | won` store `work_status:
+    already_engaged`. Any other match stays `unworked` with
+    `engaged_company_id` / `engaged_company_name` set (the card badge). On the
+    upstream lane the match runs on `source_org` + `named_firms`, never on
+    `suggested_target_firms`. `POST /api/discoveries/backfill { "mode":
+    "relationship", "window_days": 120 }` re-decides the verdicts ingestion
+    wrote (rows nothing has touched since); dry run unless `"dry_run": false`.
+  - `firm_reasons`: a pool firm, why to write to it now, the date the mail has
+    to beat. `GET /api/firm-reasons?status=open&firm_id=&kind=&due_before=&limit=&offset=`
+    → `{ reasons, total, offset, limit }`, ordered `key_date` ascending (undated
+    last), each row with `firm: { firm_id, name, fit_level, geo, hq_city,
+    pool_status, crm_relationship, crm_leads, is_client }`. `status=all` for
+    every status. `POST /api/firm-reasons` (`kind: manual | firm_review`),
+    `PATCH /api/firm-reasons/{id}` (`status`, `used_lead_id`, `key_date`,
+    `key_date_kind`, `reason`; a `used_lead_id` alone marks it `used`). Open
+    reasons past `expires_at` flip to `expired` on read.
+  - `GET /api/firm-pool` rows carry `open_reasons` and `next_key_date`.
+    Discovery rows carry `lands_on` (the firms holding a reason from that
+    discovery); `GET /api/discoveries/{id}` adds `last_touch_at` to each.
+  - Discoveries carry `key_date`, `key_date_kind` (`hearing | approval |
+    bid_due | presentation | sales_launch | opening | delivery | other`) and
+    `key_date_evidence`; `approval_filing` rows carry `approval_stage`
+    (`first_hearing | deferred | approved | unknown`, stored, not scored).
+    `GET /api/discoveries?sort_by=key_date` puts rows whose date is still ahead
+    first, soonest first. `PATCH /api/discoveries/{id}` accepts the key-date
+    fields and `approval_stage`.
+  - New `signal_type` values, all KEEP: `commission_won`,
+    `competition_shortlist`, `sales_team_change`, `board_deferral`.
+  - `GET /api/firm-pool/review-queue?limit=8&fit_level=A,B&category=&geo=` →
+    `{ queue, total, limit, touches_complete }`. `POST
+    /api/firm-pool/{id}/review { verdict: write_now | write_no_date | wait,
+    note, watch_for?, next_review_at?, recent_project?, visualization?,
+    works_outside_city?, reason? }` — the write verdicts require `reason` and
+    create a `firm_review` reason; `wait` requires `watch_for` and comes back in
+    75 days by default.
+  - Sources read by hand: `source_type: manual` rows are never ingested. `POST
+    /api/sources` / `PATCH` accept `check_every_days`; `POST
+    /api/sources/{id}/checked { note, found }` stamps a reading; `GET
+    /api/research/last-run` lists the ones that are due in `sources_health`
+    with `health: "due"`, and `sources_summary` gains `manual` / `manual_due`.
 
 ### Still UI-only (needs Chrome)
 
