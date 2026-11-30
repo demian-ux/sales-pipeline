@@ -8,7 +8,6 @@
 // Discovery rows. Caps per-run and per-source to keep cost predictable.
 
 import { getSupabaseAdmin } from '@/lib/supabase'
-import { getCompanies } from '@/lib/sheets'
 import { classifyArticle } from '@/lib/prompts/discoveries/classify'
 import { analyzeArticle } from '@/lib/prompts/discoveries/analyze'
 import { analyzeOpportunitySignal } from '@/lib/prompts/discoveries/analyze-opportunity-signal'
@@ -21,15 +20,16 @@ import { isDropSignalType } from './signal-type'
 import { gate0Reason } from './gate0'
 import { makeProjectKey } from './project-key'
 import { findPriorDiscovery, hasInheritedVerdict, noteDuplicateUrl } from './dedup'
-import { extractDiscoveryEntities, matchEntitiesToCompanies, entityMatches } from './roster-match'
+import { loadRelationshipRoster } from './roster-match'
+import { entityMatches, matchEngagement, engagementColumns, engagementEntities, type RosterFirm } from './engagement'
 import { fetchRSSFeed, type RawArticleFromRSS } from './rss'
 import { recordSourceOutcomes } from './source-health'
 import { resolveGoogleNewsUrl, isGoogleNewsUrl } from './googleNewsResolver'
-import type { DiscoverySignalTier, Company, DiscoveryKind, SuggestedTargetFirm, FitTier, NamedFirm } from '@/lib/types'
+import type { DiscoverySignalTier, DiscoveryKind, SuggestedTargetFirm, FitTier, NamedFirm } from '@/lib/types'
 
-// Lightweight company roster snapshot, loaded once per run for already_engaged
-// cross-reference (avoids a Sheets read per article).
-type CompanyRoster = Pick<Company, 'company_id' | 'company_name'>[]
+// CRM roster snapshot with each firm's relationship, loaded once per run for
+// the engagement cross-reference (avoids a Sheets read per article).
+type CompanyRoster = RosterFirm[]
 
 /**
  * Resolves a Google News redirect URL, swallowing any resolution error and
@@ -157,8 +157,8 @@ export async function runIngestion(
   // the whole run; the tag just stays false this run.
   let roster: CompanyRoster = []
   try {
-    roster = (await getCompanies()).map((c) => ({ company_id: c.company_id, company_name: c.company_name }))
-    console.log(`[ingest] Loaded ${roster.length} companies for CRM cross-reference`)
+    roster = await loadRelationshipRoster()
+    console.log(`[ingest] Loaded ${roster.length} CRM firms for the engagement cross-reference`)
   } catch (err) {
     console.warn(`[ingest] Company roster load failed — already_engaged tagging off this run: ${err instanceof Error ? err.message : err}`)
   }
@@ -498,12 +498,11 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     named_firm_geos: namedFirmGeos,
   })
 
-  // CRM cross-reference: tag the discovery if a named actor matches a Company
-  // already in the roster, so worked firms are badged rather than re-surfaced
-  // as new. Off the active board only via the UI filter — never auto-archived.
-  const engaged = roster.length
-    ? matchEntitiesToCompanies(extractDiscoveryEntities(analysis), roster)
-    : null
+  // CRM cross-reference, decided by the RELATIONSHIP (see engagement.ts): only
+  // a firm that replied, is in nurture or is a client takes the row off the
+  // board. A firm we merely hold people for stays on it, badged.
+  const crm = roster.length ? matchEngagement(engagementEntities(analysis), roster) : null
+  const engaged = crm?.engaged ? crm : null
 
   // ICP-fit: a second, additive axis — does this match the kind of deal oaki
   // sells into? sector_fit is derived from the sector the analyzer picked; the
@@ -570,15 +569,12 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     signal_type:          analysis.signal_type,
     project_name:         analysis.project_name,
     project_key:          projectKey,
-    already_engaged:      !!engaged,
-    engaged_company_id:   engaged?.company_id ?? null,
-    engaged_company_name: engaged?.company_name ?? null,
-    // Work-tracking: a firm already in the CRM starts as already_engaged so it
-    // drops off the new-signal board into the existing-account view; a gate-0
-    // hit enters pre-rejected with the rule that fired; everything else starts
-    // unworked. (2026-07-06 / gate-0 2026-08-04)
-    work_status:          engaged ? 'already_engaged' : gate0 ? 'rejected' : 'unworked',
-    work_reason:          !engaged && gate0 ? `ingestion gate-0: ${gate0}` : null,
+    // Work-tracking: a firm with a LIVE relationship starts as already_engaged
+    // so it drops off the new-signal board into the existing-account view; a
+    // gate-0 hit enters pre-rejected with the rule that fired; everything else
+    // starts unworked — badged with the CRM firm when one matched.
+    // (2026-07-06 / gate-0 2026-08-04 / by relationship 2026-11-30)
+    ...engagementColumns(crm, gate0),
 
     // ICP-fit layer (combined_score is DB-generated — never inserted)
     tenure:                   analysis.tenure,
@@ -752,10 +748,13 @@ async function processOpportunitySignal(
     named_firm_geos: namedFirmGeos,
   })
 
-  // CRM cross-reference on the example firms, not the source org. Tag
-  // already_engaged when one is already a Company, and flag each firm's in_crm.
-  const firmNames = cleanFirms.map((f) => f.firm)
-  const engaged = roster.length ? matchEntitiesToCompanies(firmNames, roster) : null
+  // CRM cross-reference on the firms ATTACHED to the work (source org + the
+  // firms the article names) — never on the example firms, which only keep
+  // their per-firm in_crm flag for the card. Decided by relationship.
+  const crm = roster.length
+    ? matchEngagement(engagementEntities({ discovery_kind: 'opportunity_signal', source_org: analysis.source_org, named_firms: namedFirms }), roster)
+    : null
+  const engaged = crm?.engaged ? crm : null
   const suggestedFirms: SuggestedTargetFirm[] = cleanFirms.map((f) => ({
     firm: f.firm,
     why_fit: f.why_fit,
@@ -818,11 +817,7 @@ async function processOpportunitySignal(
     // Reused identity + CRM-cross-ref + fit columns
     project_name: analysis.event_name,
     project_key: projectKey,
-    already_engaged: !!engaged,
-    engaged_company_id: engaged?.company_id ?? null,
-    engaged_company_name: engaged?.company_name ?? null,
-    work_status: engaged ? 'already_engaged' : gate0 ? 'rejected' : 'unworked',
-    work_reason: !engaged && gate0 ? `ingestion gate-0: ${gate0}` : null,
+    ...engagementColumns(crm, gate0),
     fit_tier: fitTier,
     fit_reason: opp.fit_reason,
 

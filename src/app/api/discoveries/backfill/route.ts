@@ -10,10 +10,11 @@
 //     Opportunities' discovered_from_id. Cheap; one call.
 //
 //   POST /api/discoveries/backfill { "mode": "engaged", "limit": 500, "dry_run": true }
-//     Cross-refs the whole active board (developer / verified_principal /
-//     suggested firms / main actors) against the combined companies+leads
-//     roster and flags matches already_engaged (+ work_status). Clears the
-//     "phantom" already-in-CRM rows off the new-signal board. Cheap; one call.
+//     Cross-refs the whole active board (the firms attached to the work + the
+//     verified principal — never the example firms) against the CRM roster, by
+//     RELATIONSHIP: a firm that replied / is in nurture / won flags the row
+//     already_engaged (+ work_status); any other CRM firm only gets the badge
+//     and the row stays on the board. Cheap; one call.
 //
 //   POST /api/discoveries/backfill { "mode": "excavate", "limit": 5, "dry_run": true }
 //     Resolves developer-of-record for active, above-weak, never-attempted rows
@@ -30,6 +31,14 @@
 //     project-location rule (2026-11-26 firm-geography change). Rows that now
 //     pass go back to `unworked`. No Claude. Dry run unless dry_run is false.
 //
+//   POST /api/discoveries/backfill { "mode": "relationship", "window_days": 120, "dry_run": true }
+//     Re-decides the already_engaged verdicts ingestion wrote under the old
+//     "is the firm in Companies" rule (2026-11-30). Only rows nothing has
+//     touched since (reviewed_at, worked_at and work_reason all null), so a
+//     hand-set verdict is never downgraded. Rows with no live relationship go
+//     back to `unworked` (or `rejected` by gate-0). No Claude. Dry run unless
+//     dry_run is false; the response lists changed_ids so an apply can be undone.
+//
 // Same auth as ingest (lib/auth.ts: isIngestAuthorized) — Bearer ${INGEST_SECRET}
 // or a valid session cookie. Start with dry_run:true to preview.
 
@@ -43,6 +52,7 @@ import {
   backfillExcavate,
   backfillAgeout,
   backfillOffGeo,
+  backfillRelationship,
 } from '@/lib/discoveries/backfill'
 
 export const maxDuration = 300
@@ -88,8 +98,14 @@ export async function POST(request: NextRequest) {
       const windowDays = Math.min(Math.max(parseInt(String(body.window_days ?? 90), 10) || 90, 1), 365)
       return Response.json(await backfillOffGeo(windowDays, body.dry_run !== false))
     }
+    if (mode === 'relationship') {
+      // Re-decide ingestion's already_engaged verdicts by relationship. No
+      // Claude. DRY RUN UNLESS dry_run is explicitly false — it reopens rows.
+      const windowDays = Math.min(Math.max(parseInt(String(body.window_days ?? 120), 10) || 120, 1), 365)
+      return Response.json(await backfillRelationship(windowDays, body.dry_run !== false))
+    }
     return Response.json(
-      { error: `Unknown mode "${mode}" — use "gate" | "links" | "engaged" | "excavate" | "ageout" | "off_geo"` },
+      { error: `Unknown mode "${mode}" — use "gate" | "links" | "engaged" | "excavate" | "ageout" | "off_geo" | "relationship"` },
       { status: 400 },
     )
   } catch (err) {

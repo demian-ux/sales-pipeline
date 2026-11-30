@@ -235,24 +235,29 @@ export default function DiscoveryCard({
       {/* Fit tier + signal tier + facets */}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         {d.fit_tier && <FitTierBadge tier={d.fit_tier} score={isOpp ? d.opportunity_score : d.icp_fit_score} scoreLabel={isOpp ? 'Opportunity' : undefined} />}
-        {d.already_engaged && (
+        {/* CRM firm badge. already_engaged = a live relationship (the firm
+            replied, is in nurture or is a client) — the row sits in the
+            existing-account view. A name without the flag is a firm we hold in
+            the CRM and are not in conversation with: the row stays on the
+            board, and this badge is the reason to look twice. */}
+        {(d.already_engaged || d.engaged_company_name) && (
           <span
             title={
-              isOpp
-                ? (d.engaged_company_name ? `Target firm already in your CRM: ${d.engaged_company_name}` : 'A suggested target firm is already in your CRM')
-                : (d.engaged_company_name ? `Already in your CRM: ${d.engaged_company_name}` : 'Already a worked firm in your CRM')
+              d.already_engaged
+                ? (d.engaged_company_name ? `Live relationship in your CRM: ${d.engaged_company_name}` : 'A firm on this work has a live relationship in your CRM')
+                : `${d.engaged_company_name} is in your CRM, with no live conversation`
             }
             style={{
               fontSize: 10.5,
               fontWeight: 600,
               color: 'var(--blue)',
-              background: 'var(--blue-dim)',
+              background: d.already_engaged ? 'var(--blue-dim)' : 'transparent',
               border: '1px solid rgba(92,142,212,0.25)',
               borderRadius: 'var(--r-xs)',
               padding: '2px 6px',
             }}
           >
-            ◆ {isOpp ? 'Firm in CRM' : 'Existing account'}
+            {d.already_engaged ? '◆ Existing account' : `◇ In CRM: ${d.engaged_company_name}`}
           </span>
         )}
         {workBadge && (

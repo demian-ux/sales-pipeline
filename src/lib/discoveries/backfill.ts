@@ -5,7 +5,7 @@
 // a row already carrying an icp_fit_score is skipped.
 
 import { getSupabaseAdmin } from '@/lib/supabase'
-import { getCompanies, getOpportunities } from '@/lib/sheets'
+import { getOpportunities } from '@/lib/sheets'
 import { analyzeArticle } from '@/lib/prompts/discoveries/analyze'
 import { computeDiscoveryScore, scoreToTier } from './scoring'
 import { computeIcpFit, sectorFitFromSector } from './icp'
@@ -13,9 +13,10 @@ import { geoFit, OUT_OF_GEO_SCORE_CAP, regionToGeo } from './target-geo'
 import { regateRow } from './gate0'
 import { isDropSignalType } from './signal-type'
 import { makeProjectKey } from './project-key'
-import { extractDiscoveryEntities, matchEntitiesToCompanies, loadEngagedRoster } from './roster-match'
+import { loadRelationshipRoster } from './roster-match'
+import { matchEngagement, engagementEntities, type RosterFirm } from './engagement'
 import { excavateDiscoveryPrincipal } from './excavate'
-import type { DiscoverySignalTier, Company, VerifiedPrincipal, SuggestedTargetFirm } from '@/lib/types'
+import type { DiscoverySignalTier } from '@/lib/types'
 
 export interface GateBackfillResult {
   scanned: number
@@ -36,9 +37,9 @@ export async function backfillGate(limit = 12, dryRun = false): Promise<GateBack
   const errors: string[] = []
 
   // Snapshot the company roster once for already_engaged tagging.
-  let roster: Pick<Company, 'company_id' | 'company_name'>[] = []
+  let roster: RosterFirm[] = []
   try {
-    roster = (await getCompanies()).map((c) => ({ company_id: c.company_id, company_name: c.company_name }))
+    roster = await loadRelationshipRoster()
   } catch (err) {
     errors.push(`roster load failed (already_engaged left as-is): ${err instanceof Error ? err.message : err}`)
   }
@@ -100,8 +101,8 @@ export async function backfillGate(limit = 12, dryRun = false): Promise<GateBack
         country: analysis.country,
         named_firm_geos: namedFirmGeos,
       })
-      const engaged = roster.length
-        ? matchEntitiesToCompanies(extractDiscoveryEntities(analysis), roster)
+      const crm = roster.length
+        ? matchEngagement(engagementEntities(analysis), roster)
         : null
 
       // Never archive a promoted/saved row. A promotion sets status='saved', but
@@ -143,9 +144,9 @@ export async function backfillGate(limit = 12, dryRun = false): Promise<GateBack
             fit_tier: icp.fit_tier,
             fit_reason: icp.fit_reason,
             partner_radar: icp.partner_radar,
-            already_engaged: !!engaged,
-            engaged_company_id: engaged?.company_id ?? null,
-            engaged_company_name: engaged?.company_name ?? null,
+            already_engaged: !!crm?.engaged,
+            engaged_company_id: crm?.company_id || null,
+            engaged_company_name: crm?.company_name ?? null,
             status: nextStatus,
           })
           .eq('id', row.id)
@@ -227,31 +228,37 @@ export async function backfillPromotedLinks(dryRun = false): Promise<LinksBackfi
 
 export interface EngagedBackfillResult {
   scanned: number
+  // rows flagged already_engaged (the matched firm replied / is in nurture / won)
   matched: number
+  // rows that only got the firm badge (known firm, no live relationship)
+  badged: number
   remaining_unengaged: number
   errors: string[]
   dry_run: boolean
-  samples: { id: string; title: string; entity: string; company_name: string }[]
+  samples: { id: string; title: string; entity: string; company_name: string; relationship: string }[]
 }
 
-// Batch cross-ref (2026-07-06, Workstream B/D). Ingest only cross-refs NEW rows,
-// and only against Companies — so the active set that predates that logic (and
-// any firm the CRM knows only as a lead's employer) never gets marked. This
-// scans the whole active board, matches each discovery's named entities +
-// verified_principal + suggested firms against the combined companies+leads
-// roster, and flags the hits already_engaged. Idempotent (skips rows already
-// engaged) and non-destructive: a human-set held/rejected/drafted work_status is
-// preserved — only null/unworked rows get promoted to already_engaged.
+// Batch cross-ref (2026-07-06, Workstream B/D; by relationship 2026-11-30).
+// Ingest only cross-refs NEW rows, so the active set that predates that logic
+// never gets marked. This scans the active board and matches the firms ATTACHED
+// to each discovery (its actors, or source org + named firms on the upstream
+// lane, plus the verified principal) against the CRM roster.
+//
+// A firm with a live relationship (replied / nurture / won) flags the row
+// already_engaged. Any other match only records the firm (engaged_company_id /
+// name) so the card shows the badge — the row stays on the board. Example firms
+// (suggested_target_firms) never count. Idempotent and non-destructive: a
+// human-set held/rejected/drafted work_status is preserved.
 export async function backfillEngaged(limit = 500, dryRun = false): Promise<EngagedBackfillResult> {
   const supabase = getSupabaseAdmin()
   const errors: string[] = []
 
-  let roster: Pick<Company, 'company_id' | 'company_name'>[]
+  let roster: RosterFirm[]
   try {
-    roster = await loadEngagedRoster()
+    roster = await loadRelationshipRoster()
   } catch (err) {
     return {
-      scanned: 0, matched: 0, remaining_unengaged: 0,
+      scanned: 0, matched: 0, badged: 0, remaining_unengaged: 0,
       errors: [`roster load failed: ${err instanceof Error ? err.message : err}`],
       dry_run: dryRun, samples: [],
     }
@@ -259,7 +266,7 @@ export async function backfillEngaged(limit = 500, dryRun = false): Promise<Enga
 
   const { data: rows, error } = await supabase
     .from('discoveries')
-    .select('id, title, main_actors, developer, architect, government_body, verified_principal, suggested_target_firms, work_status')
+    .select('id, title, discovery_kind, main_actors, developer, architect, government_body, source_org, named_firms, verified_principal, work_status, engaged_company_name')
     .eq('status', 'active')
     .or('already_engaged.is.null,already_engaged.eq.false')
     .order('created_at', { ascending: false })
@@ -268,22 +275,29 @@ export async function backfillEngaged(limit = 500, dryRun = false): Promise<Enga
   if (error) throw new Error(`engaged select failed: ${error.message}`)
 
   let matched = 0
+  let badged = 0
   const samples: EngagedBackfillResult['samples'] = []
 
   for (const row of rows ?? []) {
-    const entities = extractDiscoveryEntities(row)
-    const vp = row.verified_principal as VerifiedPrincipal | null
-    if (vp?.firm) entities.push(vp.firm)
-    for (const f of (row.suggested_target_firms as SuggestedTargetFirm[] | null) ?? []) {
-      if (f?.firm) entities.push(f.firm)
-    }
+    const crm = matchEngagement(engagementEntities(row), roster)
+    if (!crm) continue
 
-    const engaged = matchEntitiesToCompanies(entities, roster)
-    if (!engaged) continue
+    if (!crm.engaged) {
+      // Known firm, no live relationship: badge it, leave it on the board.
+      if (row.engaged_company_name === crm.company_name) continue
+      badged++
+      if (dryRun) continue
+      const { error: updErr } = await supabase
+        .from('discoveries')
+        .update({ engaged_company_id: crm.company_id || null, engaged_company_name: crm.company_name })
+        .eq('id', row.id)
+      if (updErr) errors.push(`update ${String(row.id).slice(0, 8)}: ${updErr.message}`)
+      continue
+    }
 
     matched++
     if (samples.length < 20) {
-      samples.push({ id: row.id as string, title: row.title as string, entity: engaged.entity, company_name: engaged.company_name })
+      samples.push({ id: row.id as string, title: row.title as string, entity: crm.entity, company_name: crm.company_name, relationship: crm.relationship })
     }
     if (dryRun) continue
 
@@ -293,12 +307,12 @@ export async function backfillEngaged(limit = 500, dryRun = false): Promise<Enga
     const preserveWork = row.work_status && row.work_status !== 'unworked'
     const update: Record<string, unknown> = {
       already_engaged: true,
-      engaged_company_id: engaged.company_id || null,
-      engaged_company_name: engaged.company_name,
+      engaged_company_id: crm.company_id || null,
+      engaged_company_name: crm.company_name,
     }
     if (!preserveWork) {
       update.work_status = 'already_engaged'
-      update.work_reason = `Auto cross-ref: "${engaged.entity}" = CRM ${engaged.company_name}`
+      update.work_reason = `Auto cross-ref: "${crm.entity}" = CRM ${crm.company_name} (${crm.relationship})`
       update.worked_at = new Date().toISOString()
     }
 
@@ -315,6 +329,7 @@ export async function backfillEngaged(limit = 500, dryRun = false): Promise<Enga
   return {
     scanned: rows?.length ?? 0,
     matched,
+    badged,
     remaining_unengaged: remaining ?? 0,
     errors,
     dry_run: dryRun,
@@ -371,9 +386,9 @@ export async function backfillExcavate(limit = 5, dryRun = false): Promise<Excav
 
   if (error) throw new Error(`excavate select failed: ${error.message}`)
 
-  let roster: Pick<Company, 'company_id' | 'company_name'>[] = []
+  let roster: RosterFirm[] = []
   try {
-    roster = await loadEngagedRoster()
+    roster = await loadRelationshipRoster()
   } catch (err) {
     errors.push(`roster load failed (cross-ref off this run): ${err instanceof Error ? err.message : err}`)
   }
@@ -391,13 +406,18 @@ export async function backfillExcavate(limit = 5, dryRun = false): Promise<Excav
       }
       if (outcome.verified_principal) {
         resolved++
-        const engaged = roster.length ? matchEntitiesToCompanies([outcome.verified_principal.firm], roster) : null
-        if (engaged) {
+        // By relationship: a principal we merely hold people for is badged and
+        // stays on the board; only a live relationship consumes the row.
+        const crm = roster.length ? matchEngagement([outcome.verified_principal.firm], roster) : null
+        if (crm) {
+          update.engaged_company_id = crm.company_id || null
+          update.engaged_company_name = crm.company_name
+        }
+        if (crm?.engaged) {
           newlyEngaged++
           update.already_engaged = true
-          update.engaged_company_id = engaged.company_id || null
-          update.engaged_company_name = engaged.company_name
           update.work_status = 'already_engaged'
+          update.work_reason = `Auto cross-ref: "${crm.entity}" = CRM ${crm.company_name} (${crm.relationship})`
           update.worked_at = new Date().toISOString()
         }
       } else {
@@ -551,6 +571,142 @@ export async function backfillOffGeo(windowDays = 90, dryRun = true): Promise<Of
     }
     const { error: updErr } = await supabase.from('discoveries').update(update).eq('id', row.id)
     if (updErr) errors.push(`update ${String(row.id).slice(0, 8)}: ${updErr.message}`)
+  }
+
+  return result
+}
+
+export interface RelationshipBackfillResult {
+  window_days: number
+  scanned: number
+  // Resulting work_status of the re-evaluated rows.
+  by_status: { already_engaged: number; unworked: number; rejected: number }
+  // unworked rows whose board status is 'active' — the ones that come back to
+  // the default board. (An off-type row stays archived whatever its work_status.)
+  returning_to_board: number
+  // …of those, how many carry the firm badge (a CRM firm, no live relationship).
+  returning_with_badge: number
+  by_kind: Record<string, number>
+  by_relationship: Record<string, number>
+  samples: { id: string; title: string; kind: string; firm: string | null; relationship: string; outcome: string }[]
+  // ids flipped off already_engaged — kept so an apply can be reversed.
+  changed_ids: string[]
+  errors: string[]
+  dry_run: boolean
+}
+
+// Re-evaluate machine-set already_engaged verdicts (2026-11-30). Until today a
+// row was hidden whenever a named firm — or, on the upstream lane, a mere
+// EXAMPLE firm — sat in Companies. Each such row is re-decided by today's rule
+// (engagement.ts) from its stored fields; no Claude calls.
+//
+//   live relationship  → stays already_engaged
+//   anything else      → gate-0 is re-run: 'rejected' with the rule, or 'unworked'
+//                        (keeping the firm badge when a CRM firm still matches)
+//
+// Guard: only rows NOTHING has touched since ingestion. Ingestion stamps
+// neither clock and writes no reason, while PATCH / bulk-status / the "engaged"
+// and "excavate" backfills stamp worked_at (and PATCH reviewed_at). So
+// reviewed_at IS NULL + worked_at IS NULL + work_reason IS NULL isolates the
+// ingestion verdicts, and a hand-set verdict is never downgraded. Promoted rows
+// are skipped. Idempotent.
+export async function backfillRelationship(windowDays = 120, dryRun = true): Promise<RelationshipBackfillResult> {
+  const supabase = getSupabaseAdmin()
+  const since = new Date(Date.now() - windowDays * 86_400_000).toISOString()
+  const result: RelationshipBackfillResult = {
+    window_days: windowDays,
+    scanned: 0,
+    by_status: { already_engaged: 0, unworked: 0, rejected: 0 },
+    returning_to_board: 0,
+    returning_with_badge: 0,
+    by_kind: {},
+    by_relationship: {},
+    samples: [],
+    changed_ids: [],
+    errors: [],
+    dry_run: dryRun,
+  }
+
+  // A failed roster load must abort: with an empty roster every row would read
+  // as "no relationship" and return to the board.
+  const roster = await loadRelationshipRoster()
+  if (roster.length === 0) throw new Error('CRM roster is empty — refusing to re-evaluate against nothing')
+
+  const rows: Record<string, unknown>[] = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('discoveries')
+      .select('id, title, status, discovery_kind, sector, project_type, brief_summary, tags, region, country, main_actors, developer, architect, government_body, source_org, named_firms, verified_principal, engaged_company_id, engaged_company_name')
+      .eq('work_status', 'already_engaged')
+      .is('reviewed_at', null)
+      .is('worked_at', null)
+      .is('work_reason', null)
+      .is('promoted_to_opportunity_id', null)
+      .gte('created_at', since)
+      .order('created_at', { ascending: false })
+      .range(from, from + 999)
+    if (error) throw new Error(`relationship select failed: ${error.message}`)
+    rows.push(...((data ?? []) as Record<string, unknown>[]))
+    if (!data || data.length < 1000) break
+  }
+  result.scanned = rows.length
+
+  for (const row of rows) {
+    const crm = matchEngagement(engagementEntities(row), roster)
+    const relationship = crm?.relationship ?? 'no match'
+    result.by_relationship[relationship] = (result.by_relationship[relationship] ?? 0) + 1
+
+    if (crm?.engaged) {
+      result.by_status.already_engaged++
+      // Keep the verdict; point the badge at the firm that justifies it.
+      if (!dryRun && row.engaged_company_name !== crm.company_name) {
+        const { error } = await supabase
+          .from('discoveries')
+          .update({ engaged_company_id: crm.company_id || null, engaged_company_name: crm.company_name })
+          .eq('id', row.id)
+        if (error) result.errors.push(`update ${String(row.id).slice(0, 8)}: ${error.message}`)
+      }
+      continue
+    }
+
+    const gate0 = regateRow(row)
+    const outcome = gate0 ? 'rejected' : 'unworked'
+    result.by_status[outcome]++
+    const kind = (row.discovery_kind as string) || 'project_launch'
+    if (outcome === 'unworked' && row.status === 'active') {
+      result.returning_to_board++
+      if (crm) result.returning_with_badge++
+      result.by_kind[kind] = (result.by_kind[kind] ?? 0) + 1
+      if (result.samples.length < 40) {
+        result.samples.push({
+          id: row.id as string,
+          title: String(row.title).slice(0, 90),
+          kind,
+          firm: crm?.company_name ?? null,
+          relationship,
+          outcome,
+        })
+      }
+    }
+    result.changed_ids.push(row.id as string)
+    if (dryRun) continue
+
+    const { error } = await supabase
+      .from('discoveries')
+      .update({
+        already_engaged: false,
+        engaged_company_id: crm?.company_id || null,
+        engaged_company_name: crm?.company_name ?? null,
+        work_status: outcome,
+        work_reason: gate0 ? `ingestion gate-0: ${gate0}` : null,
+      })
+      .eq('id', row.id)
+      // Re-assert the guard at write time: a verdict written since the select
+      // (a run PATCHing the row) must win.
+      .eq('work_status', 'already_engaged')
+      .is('reviewed_at', null)
+      .is('worked_at', null)
+    if (error) result.errors.push(`update ${String(row.id).slice(0, 8)}: ${error.message}`)
   }
 
   return result

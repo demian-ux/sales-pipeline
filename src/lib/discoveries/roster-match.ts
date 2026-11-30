@@ -3,7 +3,7 @@
 // stronger matches) are visible before promoting.
 
 import { getCompanies, getLeads } from '@/lib/sheets'
-import type { Company } from '@/lib/types'
+import { entityMatches, normalizeEntity, relationshipFromStages, type RosterFirm } from './engagement'
 
 export interface RosterMatch {
   entity: string
@@ -19,25 +19,9 @@ export interface RosterMatch {
   }[]
 }
 
-// Strip legal suffixes / punctuation so "Oak Row Equities LLC" matches
-// "Oak Row Equities".
-function normalizeEntity(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/[.,()]/g, ' ')
-    .replace(/\b(llc|inc|ltd|llp|corp|corporation|company|co|group|partners|holdings)\b/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-export function entityMatches(a: string, b: string): boolean {
-  const na = normalizeEntity(a)
-  const nb = normalizeEntity(b)
-  if (!na || !nb) return false
-  if (na === nb) return true
-  // Containment counts when the contained name is distinctive enough.
-  return (na.length >= 5 && nb.includes(na)) || (nb.length >= 5 && na.includes(nb))
-}
+// The name matcher lives in engagement.ts (pure, so tests can import it without
+// the Sheets client); re-exported here for the existing callers.
+export { entityMatches }
 
 export function extractDiscoveryEntities(d: {
   main_actors?: string[] | null
@@ -49,50 +33,47 @@ export function extractDiscoveryEntities(d: {
     .filter((e): e is string => !!e && e.trim().length > 1)
 }
 
-// Ingestion-time variant: match a discovery's entities against a pre-loaded
-// company roster (loaded once per run, not per article) and return the first
-// hit — enough to tag already_engaged + badge the worked firm. Returns null
-// when nothing matches.
-export interface EngagedMatch {
-  entity: string
-  company_id: string
-  company_name: string
-}
-
-export function matchEntitiesToCompanies(
-  entities: string[],
-  companies: Pick<Company, 'company_id' | 'company_name'>[],
-): EngagedMatch | null {
-  for (const company of companies) {
-    if (!company.company_name) continue
-    const matched = entities.find((e) => entityMatches(e, company.company_name))
-    if (matched) {
-      return { entity: matched, company_id: company.company_id, company_name: company.company_name }
+// The roster the engagement rule runs against: every distinct firm the CRM
+// knows — from Companies AND from leads whose company has no Company row yet —
+// each with the relationship its leads add up to (see engagement.ts). Loaded
+// once per run. Deduped by normalized name.
+export async function loadRelationshipRoster(): Promise<RosterFirm[]> {
+  const [companies, leads] = await Promise.all([getCompanies(), getLeads()])
+  const companyIds = new Set(companies.map((c) => c.company_id))
+  const stagesById = new Map<string, string[]>()
+  const stagesByName = new Map<string, { name: string; stages: string[] }>()
+  for (const l of leads) {
+    if (l.company_id && companyIds.has(l.company_id)) {
+      stagesById.set(l.company_id, [...(stagesById.get(l.company_id) ?? []), l.pipeline_stage])
+    } else if (l.company_name) {
+      const key = normalizeEntity(l.company_name)
+      if (!key) continue
+      const entry = stagesByName.get(key) ?? { name: l.company_name, stages: [] }
+      entry.stages.push(l.pipeline_stage)
+      stagesByName.set(key, entry)
     }
   }
-  return null
-}
 
-// Combined engaged-firm roster: every distinct firm name the CRM knows, from
-// both Companies AND Leads (a lead's `company_name` is often a firm that has no
-// standalone Company row yet — e.g. PMG, Brodsky). Deduped by normalized name so
-// a firm appearing as both a Company and several leads counts once. Used by the
-// batch cross-ref backfill so already-engaged discoveries drop off the
-// new-signal board.
-export async function loadEngagedRoster(): Promise<Pick<Company, 'company_id' | 'company_name'>[]> {
-  const [companies, leads] = await Promise.all([getCompanies(), getLeads()])
-  const seen = new Set<string>()
-  const roster: Pick<Company, 'company_id' | 'company_name'>[] = []
-  const add = (company_id: string, company_name: string) => {
-    if (!company_name) return
-    const key = normalizeEntity(company_name)
-    if (!key || seen.has(key)) return
-    seen.add(key)
-    roster.push({ company_id, company_name })
+  const byKey = new Map<string, RosterFirm & { stages: string[] }>()
+  for (const c of companies) {
+    if (!c.company_name) continue
+    const key = normalizeEntity(c.company_name)
+    if (!key) continue
+    const stages = stagesById.get(c.company_id) ?? []
+    const prior = byKey.get(key)
+    if (prior) prior.stages.push(...stages)
+    else byKey.set(key, { company_id: c.company_id, company_name: c.company_name, relationship: 'none', lead_count: 0, stages: [...stages] })
   }
-  for (const c of companies) add(c.company_id, c.company_name)
-  for (const l of leads) add(l.company_id ?? '', l.company_name)
-  return roster
+  for (const [key, entry] of stagesByName) {
+    const prior = byKey.get(key)
+    if (prior) prior.stages.push(...entry.stages)
+    else byKey.set(key, { company_id: '', company_name: entry.name, relationship: 'none', lead_count: 0, stages: [...entry.stages] })
+  }
+  return [...byKey.values()].map(({ stages, ...firm }) => ({
+    ...firm,
+    relationship: relationshipFromStages(stages),
+    lead_count: stages.length,
+  }))
 }
 
 export async function matchEntitiesToRoster(entities: string[]): Promise<RosterMatch[]> {

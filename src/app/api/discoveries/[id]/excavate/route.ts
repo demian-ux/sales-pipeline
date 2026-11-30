@@ -1,16 +1,15 @@
 // POST /api/discoveries/[id]/excavate — on-demand principal excavation
 // (2026-07-06, Workstream B). Resolves the signal's developer/designer-of-record
 // and writes verified_principal + excavation_status. If the resolved principal
-// is already a CRM Company, cross-refs it so the row drops into the
-// existing-account view (work_status = already_engaged) instead of being
-// re-verified next time.
+// is a CRM firm it is recorded on the row (the card badge); only a firm with a
+// live relationship (replied / nurture / won) drops the row into the
+// existing-account view (work_status = already_engaged).
 
 import { type NextRequest } from 'next/server'
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
 import { excavateDiscoveryPrincipal } from '@/lib/discoveries/excavate'
-import { matchEntitiesToCompanies } from '@/lib/discoveries/roster-match'
-import { getCompanies } from '@/lib/sheets'
-import type { Company } from '@/lib/types'
+import { loadRelationshipRoster } from '@/lib/discoveries/roster-match'
+import { matchEngagement } from '@/lib/discoveries/engagement'
 
 export const maxDuration = 60
 
@@ -48,19 +47,20 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
     verified_principal: outcome.verified_principal,
   }
 
-  // A resolved principal that's already a CRM Company is a GOOD outcome — it
-  // becomes a zero-effort existing-account touch, not a re-verified cold lead.
-  // Cross-ref best-effort; a roster read failure must not fail the excavation.
+  // Cross-ref the resolved principal by RELATIONSHIP (lib/discoveries/
+  // engagement.ts). Best-effort; a roster read failure must not fail the
+  // excavation.
   if (outcome.verified_principal) {
     try {
-      const companies = await getCompanies()
-      const roster = companies.map((c: Company) => ({ company_id: c.company_id, company_name: c.company_name }))
-      const engaged = matchEntitiesToCompanies([outcome.verified_principal.firm], roster)
-      if (engaged) {
+      const crm = matchEngagement([outcome.verified_principal.firm], await loadRelationshipRoster())
+      if (crm) {
+        update.engaged_company_id = crm.company_id || null
+        update.engaged_company_name = crm.company_name
+      }
+      if (crm?.engaged) {
         update.already_engaged = true
-        update.engaged_company_id = engaged.company_id
-        update.engaged_company_name = engaged.company_name
         update.work_status = 'already_engaged'
+        update.work_reason = `Auto cross-ref: "${crm.entity}" = CRM ${crm.company_name} (${crm.relationship})`
         update.worked_at = new Date().toISOString()
       }
     } catch (err) {
