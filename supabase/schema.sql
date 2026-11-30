@@ -705,10 +705,18 @@ create table if not exists firm_pool (
   research_source     text,
   crm_relationship    text,                             -- none | new_lead | contacted | replied | nurture | won | lost | dormant | held
   crm_leads           integer,
+  -- Firm review (migrations/2026-11-30c_firm_review.sql): when a run last
+  -- analysed the firm, what it concluded, and when it comes back to the queue.
+  last_reviewed_at    date,
+  next_review_at      date,                             -- null = due now
+  review_verdict      text,                             -- write_now | write_no_date | wait
+  review_note         text,
+  watch_for           text,                             -- what would change a wait into a mail
   created_at         timestamptz not null default now(),
   updated_at         timestamptz not null default now()
 );
 create index if not exists idx_firm_pool_fit_level  on firm_pool(fit_level);
+create index if not exists idx_firm_pool_next_review on firm_pool(next_review_at);
 create index if not exists idx_firm_pool_hq_city    on firm_pool(hq_city);
 create index if not exists idx_firm_pool_status     on firm_pool(pool_status);
 create index if not exists idx_firm_pool_geo        on firm_pool(geo);

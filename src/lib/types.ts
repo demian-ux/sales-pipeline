@@ -1022,6 +1022,13 @@ export interface FirmPool {
   // Snapshot of the best lead stage at the linked CRM company.
   crm_relationship?: CrmRelationship | null
   crm_leads?: number | null
+  // Firm review (2026-11-30c): the last time a run analysed the firm and what
+  // it concluded. next_review_at empty = due now.
+  last_reviewed_at?: string | null
+  next_review_at?: string | null
+  review_verdict?: 'write_now' | 'write_no_date' | 'wait' | null
+  review_note?: string | null
+  watch_for?: string | null       // what would change a wait into a mail
   // Computed by GET /api/firm-pool from firm_reasons (not columns).
   open_reasons?: number
   next_key_date?: string | null

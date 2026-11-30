@@ -8,6 +8,8 @@ import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
 import type { FirmPool, FirmReason, ValueTouch } from '@/lib/types'
 import { daysUntil, expireDueReasons, isClientFirm } from '@/lib/firm-pool/reasons'
 import { relationshipLine } from '@/components/discoveries/LandsOn'
+import { reviewQueue } from '@/lib/firm-pool/review'
+import { loadLastTouches } from '@/lib/firm-pool/touches'
 import { selectAllPool } from '@/lib/firm-pool/query'
 import { isCampaignFirm, LUXURY_HOMES_CAMPAIGN } from '@/lib/firm-pool/match'
 
@@ -36,6 +38,8 @@ const GEO_LABEL: Record<string, string> = {
 // It renders its own table (ReasonsTable); `test` is filled in per request.
 const VIEWS = {
   reasons:  { label: 'Con motivo',        test: () => false },
+  // 'review' is the firm review queue, in working order (lib/firm-pool/review.ts).
+  review:   { label: 'Para revisar',      test: () => false },
   work:     { label: 'To contact',        test: (f: FirmPool) => (f.pool_status === 'active' || f.pool_status === 'parked') && !isCampaignFirm(f) },
   homes:    { label: 'Luxury homes campaign', test: (f: FirmPool) => f.signal_ref === LUXURY_HOMES_CAMPAIGN && (f.pool_status === 'active' || f.pool_status === 'parked') },
   engaged:  { label: 'Already in the CRM', test: (f: FirmPool) => f.pool_status === 'excluded' && /engaged|warm/i.test(f.exclusion_reason ?? '') },
@@ -103,9 +107,30 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
   const openReasons = (reasonData ?? []) as FirmReason[]
   const reasonsByFirm = new Map<string, FirmReason[]>()
   for (const r of openReasons) reasonsByFirm.set(r.firm_id, [...(reasonsByFirm.get(r.firm_id) ?? []), r])
-  const inViewTest = (v: ViewKey) => (v === 'reasons' ? (f: FirmPool) => reasonsByFirm.has(f.firm_id) : VIEWS[v].test)
+  // The review queue needs the lead interactions (Sheets), so it is only
+  // computed when that view is open; the tab shows no count elsewhere.
+  let queue: FirmPool[] | null = null
+  let lastTouch = new Map<string, string>()
+  let touchesComplete = true
+  if (view === 'review') {
+    const candidates = firms.filter((f) => f.pool_status === 'active' || f.pool_status === 'parked')
+    const t = await loadLastTouches(supabase, candidates)
+    lastTouch = t.byFirm
+    touchesComplete = t.complete
+    queue = reviewQueue(
+      candidates,
+      { today: new Date().toISOString().slice(0, 10), openReasonFirmIds: new Set(reasonsByFirm.keys()), lastTouch },
+      { fitLevels: ['A', 'B'] },
+    )
+  }
+  const queueIds = new Set((queue ?? []).map((f) => f.firm_id))
+  const inViewTest = (v: ViewKey) =>
+    v === 'reasons' ? (f: FirmPool) => reasonsByFirm.has(f.firm_id)
+    : v === 'review' ? (f: FirmPool) => queueIds.has(f.firm_id)
+    : VIEWS[v].test
 
-  const inView = firms.filter(inViewTest(view))
+  // The queue keeps its own working order; every other view is a filter.
+  const inView = view === 'review' ? queue ?? [] : firms.filter(inViewTest(view))
   const shown = geoFilter ? inView.filter((f) => f.geo === geoFilter) : inView
   const sorted = [...shown].sort(
     (a, b) =>
@@ -126,7 +151,8 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
       <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
         {(Object.keys(VIEWS) as ViewKey[]).map((v) => (
           <a key={v} href={href(v, '')} style={tab(v === view)}>
-            {VIEWS[v].label} <span className="ink-3">{firms.filter(inViewTest(v)).length}</span>
+            {VIEWS[v].label}{' '}
+            <span className="ink-3">{v === 'review' ? (queue ? queue.length : '') : firms.filter(inViewTest(v)).length}</span>
           </a>
         ))}
       </div>
@@ -139,6 +165,8 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
 
       {view === 'reasons' ? (
         <ReasonsTable firms={shown} reasonsByFirm={reasonsByFirm} />
+      ) : view === 'review' ? (
+        <ReviewTable firms={shown} lastTouch={lastTouch} touchesComplete={touchesComplete} />
       ) : sorted.length === 0 ? (
         <p className="ink-3">No firms in this view.</p>
       ) : (
@@ -173,6 +201,7 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
                       {f.recent_project && <div className="ink-3" style={{ fontSize: 11.5 }}>{f.recent_project}</div>}
                       {why && <div className="ink-3" style={{ fontSize: 11.5 }}>{why}</div>}
                       {f.visualization && <div className="ink-3" style={{ fontSize: 11.5 }}>Viz: {f.visualization}</div>}
+                      <LastReview f={f} />
                     </td>
                     <td style={{ padding: '7px 8px', color: 'var(--ink-2)' }}>
                       {where || '—'}
@@ -318,6 +347,89 @@ function ReasonsTable({ firms, reasonsByFirm }: { firms: FirmPool[]; reasonsByFi
         </tbody>
       </table>
     </div>
+  )
+}
+
+const VERDICT_LABEL: Record<string, string> = {
+  write_now: 'escribir ahora', write_no_date: 'escribir, sin fecha', wait: 'esperar',
+}
+
+// The last firm review: when, what it concluded, what to watch for and when
+// the firm comes back to the queue. Nothing when the firm was never reviewed.
+function LastReview({ f }: { f: FirmPool }) {
+  if (!f.last_reviewed_at) return null
+  return (
+    <div style={{ fontSize: 11.5, marginTop: 3, color: 'var(--ink-2)' }}>
+      <span className="ink-3">Revisada {esDate(f.last_reviewed_at)}</span>
+      {f.review_verdict ? <> · <strong style={{ fontWeight: 600 }}>{VERDICT_LABEL[f.review_verdict] ?? f.review_verdict}</strong></> : null}
+      {f.review_note ? <> · {f.review_note}</> : null}
+      {f.watch_for ? <div className="ink-3">Qué mirar: {f.watch_for}</div> : null}
+      {f.next_review_at ? <div className="ink-3">Vuelve a la cola el {esDate(f.next_review_at)}</div> : null}
+    </div>
+  )
+}
+
+// "Para revisar": the review queue, in the order a run should take it.
+function ReviewTable({ firms, lastTouch, touchesComplete }: { firms: FirmPool[]; lastTouch: Map<string, string>; touchesComplete: boolean }) {
+  if (firms.length === 0) {
+    return <p className="ink-3" style={{ fontSize: 13 }}>No hay firmas para revisar ahora: todas tienen un motivo abierto, un contacto reciente o una fecha de vuelta que todavía no llegó.</p>
+  }
+  const th: React.CSSProperties = { padding: '6px 8px' }
+  return (
+    <>
+      <p className="ink-3" style={{ fontSize: 12.5, marginBottom: 10, maxWidth: 860 }}>
+        Firmas de nivel A y B sin motivo abierto y sin contacto en los últimos 21 días, en el orden en que conviene revisarlas: primero nivel A, primero las que ya tienen personas cargadas y nunca recibieron un mail, primero las que hace más tiempo no se revisan.
+        {!touchesComplete && ' No se pudieron leer las interacciones de la planilla: el filtro de 21 días se calculó solo con los envíos del pool.'}
+      </p>
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead>
+            <tr style={{ textAlign: 'left', color: 'var(--ink-3)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+              <th style={th}>#</th>
+              <th style={th}>Nivel</th>
+              <th style={th}>Firma</th>
+              <th style={th}>Dónde está</th>
+              <th style={th}>Relación</th>
+              <th style={th}>Última revisión</th>
+              <th style={th}>Último contacto</th>
+            </tr>
+          </thead>
+          <tbody>
+            {firms.map((f, i) => {
+              const where = [f.hq_city, f.hq_state].filter(Boolean).join(', ')
+              const touched = lastTouch.get(f.firm_id)
+              return (
+                <tr key={f.firm_id} style={{ borderTop: '1px solid var(--border)', verticalAlign: 'top' }}>
+                  <td style={{ padding: '7px 8px' }} className="ink-3">{i + 1}</td>
+                  <td style={{ padding: '7px 8px', fontWeight: 600, color: f.fit_level === 'A' ? 'var(--green)' : 'var(--ink-2)' }}>{f.fit_level ?? '·'}</td>
+                  <td style={{ padding: '7px 8px', maxWidth: 440 }}>
+                    {f.domain ? (
+                      <a href={`https://${f.domain}`} target="_blank" rel="noreferrer" style={{ color: 'var(--ink-1)', fontWeight: 500 }}>{f.name}</a>
+                    ) : (
+                      <span style={{ color: 'var(--ink-1)', fontWeight: 500 }}>{f.name}</span>
+                    )}
+                    {f.work_types && <div className="ink-2" style={{ fontSize: 12 }}>{f.work_types}</div>}
+                    {f.recent_project && <div className="ink-3" style={{ fontSize: 11.5 }}>{f.recent_project}</div>}
+                    {f.visualization && <div className="ink-3" style={{ fontSize: 11.5 }}>Imágenes: {f.visualization}</div>}
+                  </td>
+                  <td style={{ padding: '7px 8px', color: 'var(--ink-2)' }}>
+                    {where || '—'}
+                    <div className="ink-3" style={{ fontSize: 11 }}>{f.geo ? GEO_LABEL[f.geo] ?? f.geo : 'sin geo'}</div>
+                  </td>
+                  <td style={{ padding: '7px 8px', color: 'var(--ink-2)', fontSize: 12 }}>{relationshipLine(f.crm_relationship, f.crm_leads)}</td>
+                  <td style={{ padding: '7px 8px', color: 'var(--ink-2)', fontSize: 12, maxWidth: 300 }}>
+                    {f.last_reviewed_at ? <LastReview f={f} /> : <span className="ink-3">nunca</span>}
+                  </td>
+                  <td style={{ padding: '7px 8px', color: 'var(--ink-2)', fontSize: 12, whiteSpace: 'nowrap' }}>
+                    {touched ? esDate(touched) : <span className="ink-3">sin contacto</span>}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
   )
 }
 
