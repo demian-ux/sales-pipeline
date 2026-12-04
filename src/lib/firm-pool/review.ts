@@ -9,6 +9,10 @@
 //   • pool_status active or parked, and not a campaign firm (the same
 //     exclusion the signal join applies — campaign firms have their own lane);
 //   • no open reason (it already has one to act on);
+//   • no reason marked used in the last 21 days (the run acted on it — BKSK
+//     came up for review the morning its reason was used, 2026-12-01);
+//   • no mail in the pipe: a recent draft addressed to someone at the firm,
+//     which is what a scheduled mail is until the sender fires it;
 //   • no value touch and no lead interaction in the last 21 days;
 //   • next_review_at is empty or has arrived.
 // and it is ORDERED by:
@@ -34,6 +38,10 @@ export interface ReviewQueueContext {
   openReasonFirmIds: ReadonlySet<string>
   // firm_id → ISO timestamp of the latest value touch or lead interaction
   lastTouch: ReadonlyMap<string, string>
+  // firm_id → ISO timestamp of the latest reason marked `used`
+  reasonUsedAt?: ReadonlyMap<string, string>
+  // firm_id → what is waiting to go out ("draft to Julie Nelson, saved 2026-12-01")
+  mailInPipe?: ReadonlyMap<string, string>
 }
 
 export interface ReviewQueueOptions {
@@ -65,8 +73,13 @@ export function reviewBlock(f: QueueFirm, ctx: ReviewQueueContext): string | nul
   if (f.pool_status !== 'active' && f.pool_status !== 'parked') return `pool status ${f.pool_status}`
   if (isCampaignFirm(f)) return 'campaign firm'
   if (ctx.openReasonFirmIds.has(f.firm_id)) return 'has an open reason'
+  const quietSince = addDays(ctx.today, -REVIEW_QUIET_DAYS)
+  const used = ctx.reasonUsedAt?.get(f.firm_id)
+  if (used && used.slice(0, 10) > quietSince) return `reason used ${used.slice(0, 10)}`
+  const pipe = ctx.mailInPipe?.get(f.firm_id)
+  if (pipe) return `mail in the pipe: ${pipe}`
   const touched = ctx.lastTouch.get(f.firm_id)
-  if (touched && touched.slice(0, 10) > addDays(ctx.today, -REVIEW_QUIET_DAYS)) return `touched ${touched.slice(0, 10)}`
+  if (touched && touched.slice(0, 10) > quietSince) return `touched ${touched.slice(0, 10)}`
   if (f.next_review_at && f.next_review_at > ctx.today) return `comes back ${f.next_review_at}`
   return null
 }

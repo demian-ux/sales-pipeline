@@ -9,7 +9,7 @@ import type { FirmPool, FirmReason, ValueTouch } from '@/lib/types'
 import { daysUntil, expireDueReasons, isClientFirm } from '@/lib/firm-pool/reasons'
 import { relationshipLine } from '@/components/discoveries/LandsOn'
 import { reviewQueue } from '@/lib/firm-pool/review'
-import { loadLastTouches } from '@/lib/firm-pool/touches'
+import { loadReviewContext } from '@/lib/firm-pool/review-context'
 import { selectAllPool } from '@/lib/firm-pool/query'
 import { isCampaignFirm, LUXURY_HOMES_CAMPAIGN } from '@/lib/firm-pool/match'
 
@@ -114,14 +114,12 @@ export default async function FirmPoolPage({ searchParams }: { searchParams: Pro
   let touchesComplete = true
   if (view === 'review') {
     const candidates = firms.filter((f) => f.pool_status === 'active' || f.pool_status === 'parked')
-    const t = await loadLastTouches(supabase, candidates)
-    lastTouch = t.byFirm
-    touchesComplete = t.complete
-    queue = reviewQueue(
-      candidates,
-      { today: new Date().toISOString().slice(0, 10), openReasonFirmIds: new Set(reasonsByFirm.keys()), lastTouch },
-      { fitLevels: ['A', 'B'] },
-    )
+    // Same loader as GET /api/firm-pool/review-queue: last touch, reasons just
+    // used, mail waiting to go out, and the relationship as the sheet has it now.
+    const loaded = await loadReviewContext(supabase, candidates)
+    lastTouch = loaded.touches.byFirm
+    touchesComplete = loaded.touches.complete
+    queue = reviewQueue(candidates, loaded.ctx, { fitLevels: ['A', 'B'] })
   }
   const queueIds = new Set((queue ?? []).map((f) => f.firm_id))
   const inViewTest = (v: ViewKey) =>

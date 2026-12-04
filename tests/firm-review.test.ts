@@ -70,3 +70,20 @@ test('filters: fit level, category and geo', () => {
   assert.deepEqual(reviewQueue(firms, ctx(), { fitLevels: ['A', 'B'], category: 'hospitality_design' }).map((f) => f.firm_id), ['b-sf-hosp'])
   assert.deepEqual(reviewQueue(firms, ctx(), { fitLevels: ['A', 'B'], geo: 'nyc' }).map((f) => f.firm_id), ['a-nyc-arch'])
 })
+
+// ── 2026-12-01: a firm with a mail already in the pipe is not reviewed ───────
+
+test('a firm whose reason was used in the last 21 days stays out', () => {
+  const firms = [firm('used-today'), firm('used-long-ago'), firm('free')]
+  const c = ctx({ reasonUsedAt: new Map([['used-today', '2026-11-30T14:00:00Z'], ['used-long-ago', '2026-10-01T14:00:00Z']]) })
+  assert.deepEqual(reviewQueue(firms, c).map((f) => f.firm_id).sort(), ['free', 'used-long-ago'])
+  assert.equal(reviewBlock(firms[0], c), 'reason used 2026-11-30')
+})
+
+test('a firm with a draft waiting to go out stays out', () => {
+  // BKSK came up for review while a first mail to Julie Nelson sat scheduled for 3-Dec.
+  const firms = [firm('bksk'), firm('free')]
+  const c = ctx({ mailInPipe: new Map([['bksk', 'draft to Julie Nelson, saved 2026-11-30']]) })
+  assert.deepEqual(reviewQueue(firms, c).map((f) => f.firm_id), ['free'])
+  assert.equal(reviewBlock(firms[0], c), 'mail in the pipe: draft to Julie Nelson, saved 2026-11-30')
+})

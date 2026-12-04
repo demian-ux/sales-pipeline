@@ -4,14 +4,14 @@
 // lib/firm-pool/review.ts for the rule. Each row carries the research fields
 // the run needs to start (website, work_types, recent_project,
 // works_outside_city, visualization, verified_at, crm_leads) and the last
-// review. `total` is how many firms are in the queue; `queue` is the first
-// `limit` of them.
+// review, plus last_touch_at and mails_sent. `total` is how many firms are in
+// the queue; `queue` is the first `limit` of them.
 
 import { type NextRequest } from 'next/server'
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
 import { FIT_LEVELS, GEOS, WORK_CATEGORIES } from '@/lib/vocab'
-import { expireDueReasons, openReasonSummary } from '@/lib/firm-pool/reasons'
-import { loadLastTouches } from '@/lib/firm-pool/touches'
+import { expireDueReasons } from '@/lib/firm-pool/reasons'
+import { loadReviewContext } from '@/lib/firm-pool/review-context'
 import { reviewQueue } from '@/lib/firm-pool/review'
 import type { FirmPool } from '@/lib/types'
 
@@ -72,27 +72,28 @@ export async function GET(request: NextRequest) {
   }
 
   await expireDueReasons(supabase)
-  const [reasons, touches] = await Promise.all([
-    openReasonSummary(supabase),
-    loadLastTouches(supabase, firms),
-  ])
-
-  const queue = reviewQueue(firms, {
-    today: new Date().toISOString().slice(0, 10),
-    openReasonFirmIds: new Set(reasons.keys()),
-    lastTouch: touches.byFirm,
-  })
+  // Also corrects crm_relationship / crm_leads on `firms` to what the Leads
+  // sheet says now, so the order below never runs on a stale snapshot.
+  const { ctx, touches, drafts_complete } = await loadReviewContext(supabase, firms)
+  const queue = reviewQueue(firms, ctx)
 
   return Response.json({
     queue: queue.slice(0, limit).map(({ signal_ref, linked_company_id, ...f }) => {
       void signal_ref
       void linked_company_id
-      return { ...f, last_touch_at: touches.byFirm.get(f.firm_id) ?? null }
+      return {
+        ...f,
+        last_touch_at: touches.byFirm.get(f.firm_id) ?? null,
+        mails_sent: touches.mailsByFirm.get(f.firm_id) ?? 0,
+      }
     }),
     total: queue.length,
     limit,
     // false when the Sheets interactions could not be read: the 21-day quiet
     // rule then ran on value touches alone.
     touches_complete: touches.complete,
+    // false when Gmail's drafts could not be read: a firm with a mail drafted
+    // or scheduled and not yet sent may still be in the queue.
+    drafts_complete,
   })
 }
