@@ -14,7 +14,8 @@ import { z } from 'zod'
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
 import { normalizeDiscoveryKind } from '@/lib/discoveries/kind'
 import { DISCOVERY_BOARD_STATUSES, WORK_STATUSES, GEOS, WORK_CATEGORIES, KEY_DATE_KINDS } from '@/lib/vocab'
-import { makeProjectKey } from '@/lib/discoveries/project-key'
+import { makeAddressKey, makeProjectKey } from '@/lib/discoveries/project-key'
+import { carryVerdict } from '@/lib/discoveries/verdict-carry'
 import { CONSUMING_STATUSES, type WorkStatus } from '@/lib/types'
 import { loadLandsOn, loadPoolRefs, insertSignalReasons } from '@/lib/firm-pool/reasons'
 import { SIGNAL_TYPE_LABELS } from '@/lib/discoveries/signal-type'
@@ -509,8 +510,19 @@ export async function POST(request: NextRequest) {
     row.project_name = body.project_name.trim()
     row.project_key = makeProjectKey(body.project_name, body.city ?? null)
   }
+  // The address identity (2026-12-01): a hand-loaded row titled "419 NE 19th
+  // Street, Edgewater (…)" used to carry no key at all, so the ingested articles
+  // about the same tower never collapsed onto it.
+  const addressKey = makeAddressKey({ names: [body.address, body.project_name, body.title], texts: [body.brief_summary] })
+  if (addressKey) row.address_key = addressKey
 
-  const { data, error } = await supabase.from('discoveries').insert(row).select().single()
+  let { data, error } = await supabase.from('discoveries').insert(row).select().single()
+  // address_key arrived with migrations/2026-12-01_address_key.sql; until it is
+  // applied, save the row without it rather than refuse the load.
+  if (error && (error.code === 'PGRST204' || error.code === '42703') && /address_key/.test(error.message)) {
+    delete row.address_key
+    ;({ data, error } = await supabase.from('discoveries').insert(row).select().single())
+  }
 
   if (error) {
     if (error.code === '42703') {
@@ -558,9 +570,14 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // A row loaded with a verdict carries it to the unjudged rows of the same
+  // project already on the board (verdict-carry.ts).
+  const carried = await carryVerdict(supabase, data)
+
   return Response.json(
     {
       discovery: { ...data, kind: data.discovery_kind, lands_on: landsOn },
+      ...(carried.carried_to.length || carried.reasons_dismissed || carried.reasons_repointed ? { carried } : {}),
       ...(body.firm_names?.length ? { firm_names_unmatched: unmatched } : {}),
       ...(reasonErrors.length ? { reason_errors: reasonErrors } : {}),
     },

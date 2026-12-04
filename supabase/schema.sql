@@ -146,6 +146,7 @@ create table if not exists discoveries (
   approval_stage             text,                          -- approval_filing only: first_hearing | deferred | approved | unknown (stored, not scored)
   project_name               text,                          -- canonical development name extracted by the analyzer, if stated
   project_key                text,                          -- normalize(project_name)|normalize(city); app-level dedup key
+  address_key                text,                          -- street address of the site, normalized ("419 ne 19 st"); second dedup identity (migrations/2026-12-01_address_key.sql)
   already_engaged            boolean not null default false,-- developer/actor matched a Company already in the CRM roster
   engaged_company_id         text,                          -- matched Sheets company_id, when already_engaged
   engaged_company_name       text,                          -- matched Company name, for the card badge
@@ -223,6 +224,7 @@ create index if not exists idx_discoveries_fit_tier on discoveries(fit_tier);
 create index if not exists idx_discoveries_signal_type on discoveries(signal_type);
 create index if not exists idx_discoveries_key_date on discoveries(key_date) where key_date is not null;
 create index if not exists idx_discoveries_project_key on discoveries(project_key);
+create index if not exists idx_discoveries_address_key on discoveries(address_key) where address_key is not null;
 create index if not exists idx_discoveries_engaged    on discoveries(already_engaged);
 create index if not exists idx_discoveries_kind       on discoveries(discovery_kind);
 create index if not exists idx_discoveries_work_status on discoveries(work_status);

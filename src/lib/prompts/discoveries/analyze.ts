@@ -42,6 +42,10 @@ export interface DiscoveryAnalysis {
   // Canonical name of the development if the article states one ("Magic City",
   // "The Standard Residences Midtown"), else null. Drives project-level dedup.
   project_name: string | null
+  // The street address of the site as the article gives it ("419 NE 19th St"),
+  // else null. The second dedup identity (project-key.ts: makeAddressKey) —
+  // outlets disagree on a project's name far more often than on its address.
+  project_address: string | null
   project_type: string
   investment_size: string | null
   timeline: string | null
@@ -57,6 +61,13 @@ export interface DiscoveryAnalysis {
   // (commission_won), the finalists (competition_shortlist), the incoming
   // brokerage (sales_team_change). Empty for every other type.
   subject_firms: string[]
+  // commission_won / competition_shortlist only: the sentence that states the
+  // selection. Without it the processor stores the row as `other`
+  // (reason-rules.ts: selectionBlock).
+  selection_evidence: string | null
+  // The analyzer's own admission that it classified from the title. A thin row
+  // is saved but gives no firm a reason to write (reason-rules.ts).
+  thin_content: boolean
   // approval_filing only (null otherwise). Stored, not scored.
   approval_stage: string | null
   // The next public date a named party has to present / submit / be heard /
@@ -215,6 +226,9 @@ Classify what KIND of event this is. This is independent of the signal_tier and 
       The project may be anywhere in the world — do NOT downgrade or archive it for the project's location;
       named_firms[].hq_geo carries where the firm is. This is NOT new_development: use commission_won
       whenever the news is the selection of the designer. Put the winning firm in subject_firms.
+      It must be NEWS of a selection made in roughly the last three months. A firm's own project page, a
+      portfolio or directory entry, or a write-up of a building already designed, under way or open is NOT
+      commission_won — that is completion (built / open) or other.
     • competition_shortlist — firms named FINALISTS in a design competition, or a shortlist with a design
       presentation ahead. Requires the competition to be PAID (finalists receive a stipend/honorarium) OR to
       have a DATED design presentation. An open qualification list ("12 firms responded to the RFQ") does
@@ -237,7 +251,8 @@ Classify what KIND of event this is. This is independent of the signal_tier and 
     • policy — a non-site-specific policy, regulation, or zoning-law change (a city-wide SEQR/zoning story, NOT a specific project's approval — that is approval_filing)
     • government_program — a government or affordable-housing program announcement
     • corporate_pr — a brokerage / operator / firm "expansion", "alliance", or hire with no specific project
-    • market_roundup — a ranking, "top deals", bulletin, or market report covering many deals
+    • market_roundup — a ranking, "top deals", bulletin, or market report covering many deals; also any list or
+      preview that covers many unrelated projects or firms ("13 installations to see at…", an events guide, an awards longlist)
     • infrastructure — an airport TERMINAL / runway / apron, rail, port, or transit project (NOTE: an airport LOUNGE or premium-terminal interior is NOT infrastructure — that is sector "aviation_hospitality", signal_type new_development/redesign)
 
   other — use only when none of the above fits. Treated as KEEP downstream, so prefer a specific type when you can.
@@ -251,10 +266,19 @@ Classify what KIND of event this is. This is independent of the signal_tier and 
 ━━━ SUBJECT_FIRMS ━━━
 For commission_won, competition_shortlist and sales_team_change, list in subject_firms the firm(s) the event is about, exactly as the article names them (the winner; every finalist; the incoming brokerage). Empty array for every other signal_type.
 
+━━━ SELECTION_EVIDENCE ━━━
+For commission_won and competition_shortlist, copy into selection_evidence the exact sentence from the article that states the selection, the award or the shortlist. If you cannot find such a sentence, the event is not one of those two types — classify it by what it is. null for every other signal_type.
+
+━━━ THIN_CONTENT ━━━
+thin_content is true when you classified mainly from the TITLE because the content was missing, paywalled, a stub, or page furniture with no article in it. Say so honestly: a thin row is still saved, it just does not trigger outreach on its own.
+
 ${KEY_DATE_PROMPT}
 
 ━━━ PROJECT_NAME ━━━
 If the article names the development ("Magic City", "The Standard Residences Midtown", "One High Line"), return that proper name in project_name. Return null if there is no named project (a policy story, a market roundup, a firm-level PR item). Used to dedupe the same project arriving via two outlets — so be consistent (the project's name, not the headline).
+
+━━━ PROJECT_ADDRESS ━━━
+If the article gives the street address of the site ("419 NE 19th St.", "171 East 86th Street", "541 Lexington Avenue"), return it in project_address exactly as written: number and street only, no city. Return null when the article gives no street number — never an intersection, a neighbourhood or a guess.
 
 Regions (where the PROJECT is — a ranking input, not a filter for US work):
   "New York" (metro) | "Miami" (South Florida, including Palm Beach) | "California" | "Seattle" (metro) |
@@ -292,6 +316,7 @@ Return this exact JSON structure (replace descriptions with actual values):
   "sector": "hospitality|aviation_hospitality|luxury_residential|mixed_use|airports|office|transport|cultural|retail|other",
   "signal_type": "new_development|approval_filing|groundbreaking|sales_launch|branded_partnership|redesign|capital_event|commission_won|competition_shortlist|sales_team_change|board_deferral|transaction|financing|completion|policy|government_program|corporate_pr|market_roundup|infrastructure|other",
   "project_name": "the development's proper name, or null",
+  "project_address": "street number + street of the site as the article writes it, or null",
   "project_type": "brief project type description",
   "investment_size": "formatted amount or null",
   "timeline": "timeline description or null",
@@ -303,6 +328,8 @@ Return this exact JSON structure (replace descriptions with actual values):
   ],
   "government_body": "government body name or null",
   "subject_firms": ["the winner / the finalists / the incoming brokerage — commission_won, competition_shortlist, sales_team_change only; else empty"],
+  "selection_evidence": "the exact sentence stating the selection / award / shortlist — commission_won and competition_shortlist only, else null",
+  "thin_content": false,
   "approval_stage": "first_hearing|deferred|approved|unknown — approval_filing only, else null",
 ${KEY_DATE_JSON}
   "tenure": "for_sale|rental|owner_occupied|mixed|unknown — use unknown if the article does not say",
@@ -360,6 +387,7 @@ const AnalysisSchema = z.object({
     ])
     .catch('other'),
   project_name: z.string().nullable().catch(null),
+  project_address: z.string().nullable().catch(null),
   project_type: z.string().catch(''),
   investment_size: z.string().nullable().catch(null),
   timeline: z.string().nullable().catch(null),
@@ -382,6 +410,8 @@ const AnalysisSchema = z.object({
     .catch([]),
   government_body: z.string().nullable().catch(null),
   subject_firms: z.array(z.string()).catch([]),
+  selection_evidence: z.string().nullable().catch(null),
+  thin_content: z.boolean().catch(false),
   approval_stage: z.string().nullable().catch(null),
   // Raw — validated by cleanKeyDate() in the processor, never trusted as-is.
   key_date: z.string().nullable().catch(null),

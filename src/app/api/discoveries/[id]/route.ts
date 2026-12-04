@@ -3,6 +3,8 @@
 // work_status (unworked | benched | drafted | held | rejected | already_engaged),
 // and/or re_arm_at (the date a held row returns to the active board), and/or
 // the key date (key_date, key_date_kind, key_date_evidence) and approval_stage.
+// A work_status of drafted / rejected / already_engaged is carried to the other
+// unjudged rows of the same project; the response then includes `carried`.
 
 import { type NextRequest } from 'next/server'
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase'
@@ -12,6 +14,7 @@ import { defaultExpiry } from '@/lib/firm-pool/reasons'
 import { CONSUMING_STATUSES, type WorkStatus } from '@/lib/types'
 import { rejectUnknownKeys } from '@/lib/api/strict-body'
 import { loadLandsOn } from '@/lib/firm-pool/reasons'
+import { carryVerdict } from '@/lib/discoveries/verdict-carry'
 
 const ALLOWED_STATUS = DISCOVERY_BOARD_STATUSES
 const ALLOWED_WORK_STATUS = WORK_STATUSES
@@ -161,6 +164,17 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       .eq('discovery_id', id)
       .eq('status', 'open')
     if (reasonErr && reasonErr.code !== '42P01') console.warn('[discoveries] reason date sync warning:', reasonErr.message)
+  }
+
+  // A verdict that consumes the project (drafted / rejected / already_engaged)
+  // travels to the other unjudged rows of the same project and settles their
+  // reasons — see lib/discoveries/verdict-carry.ts. Reported, so a run sees
+  // which rows it no longer has to judge.
+  if (update.work_status !== undefined) {
+    const carried = await carryVerdict(getSupabaseAdmin(), data)
+    if (carried.carried_to.length || carried.reasons_dismissed || carried.reasons_repointed) {
+      return Response.json({ discovery: data, carried })
+    }
   }
   return Response.json({ discovery: data })
 }

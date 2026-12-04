@@ -105,6 +105,9 @@ export interface OpportunitySignalAnalysis {
   key_date: string | null
   key_date_kind: string | null
   key_date_evidence: string | null
+  // The analyzer's own admission that it judged from the title. A thin row is
+  // saved but gives no firm a reason to write (reason-rules.ts).
+  thin_content: boolean
 
   // Raw scoring signals (timing is derived from briefs_status downstream).
   creates_design_demand: DesignDemand
@@ -188,6 +191,9 @@ The value lane broadcasts to the whole matched CATEGORY of firms via oaki's firm
 
 ${KEY_DATE_PROMPT}
 
+━━━ THIN_CONTENT ━━━
+thin_content is true when you judged mainly from the TITLE because the content was missing, paywalled, a stub, or page furniture with no article in it. Say so honestly: a thin row is still saved, it just does not trigger outreach on its own.
+
 Return ONLY valid JSON. No prose, no markdown.`
 
 function userPrompt(title: string, content: string, url: string, publishedAt?: string | null): string {
@@ -228,6 +234,7 @@ Return this exact JSON structure (replace descriptions with actual values):
   ],
   "decision_maker_role": "principal|design_director|marketing_bd",
 ${KEY_DATE_JSON}
+  "thin_content": false,
   "outreach_angle": "2-3 sentence hook written TO a firm in the target category — calm, specific, references the real event; positions oaki as the partner who helps them win that kind of work; never generic",
   "creates_design_demand": "high|medium|low",
   "design_scope": "large|mid|small|unknown",
@@ -299,6 +306,7 @@ const AnalysisSchema = z.object({
   key_date: z.string().nullable().catch(null),
   key_date_kind: z.string().nullable().catch(null),
   key_date_evidence: z.string().nullable().catch(null),
+  thin_content: z.boolean().catch(false),
   brief_summary: z.string().catch(''),
   why_it_matters: z.string().catch(''),
   deep_analysis: z.string().catch(''),

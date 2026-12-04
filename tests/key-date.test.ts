@@ -116,3 +116,19 @@ test('commission_won: a NY firm designing a Nashville hotel passes gate-0 and is
   // The same project as an ordinary launch IS disqualified — the carve-out is narrow.
   assert.equal(computeIcpFit({ ...base, signal_type: 'new_development' }).fit_tier, 'disqualified')
 })
+
+// ── 2026-12-01: what the first backfill pass got wrong ───────────────────────
+
+test('a month with no day is not a date, whatever day the model picks', () => {
+  const none = { key_date: null, key_date_kind: null, key_date_evidence: null }
+  assert.deepEqual(
+    cleanKeyDate({ key_date: '2027-03-01', key_date_kind: 'delivery', key_date_evidence: 'Completion is targeted for March 2027, according to the press release.' }, PUB),
+    none,
+  )
+  // the day stated in any of its usual forms stands
+  for (const evidence of ['The board is scheduled to hear the application on Dec. 8.', 'Hearing set for the 8th of December.', 'Deadline: 08 December 2026, 2pm']) {
+    assert.equal(cleanKeyDate({ key_date: '2026-12-08', key_date_kind: 'hearing', key_date_evidence: evidence }, PUB).key_date, '2026-12-08', evidence)
+  }
+  // "18" does not state the 8th
+  assert.deepEqual(cleanKeyDate({ key_date: '2026-12-08', key_date_kind: 'hearing', key_date_evidence: 'The board meets on Dec. 18 to hear it.' }, PUB), none)
+})

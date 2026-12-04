@@ -3,6 +3,7 @@
 // WorkStatus type and GET /api/discoveries (default board hides worked rows).
 
 import { getSupabaseAdmin } from '@/lib/supabase'
+import { carryVerdict } from './verdict-carry'
 
 // Mark a discovery `drafted` when outreach copy is generated for it — but only
 // from `unworked` or `benched`, so a hand-set held / rejected / already_engaged
@@ -13,11 +14,14 @@ import { getSupabaseAdmin } from '@/lib/supabase'
 export async function markDiscoveryDrafted(discoveryId: string): Promise<void> {
   try {
     const now = new Date().toISOString()
-    const { error } = await getSupabaseAdmin()
+    const { data, error } = await getSupabaseAdmin()
       .from('discoveries')
       .update({ work_status: 'drafted', worked_at: now, reviewed_at: now })
       .eq('id', discoveryId)
       .in('work_status', ['unworked', 'benched'])
+      .select()
+    // The other rows of the same project are drafted with it (verdict-carry.ts).
+    if (!error && data?.[0]) await carryVerdict(getSupabaseAdmin(), data[0])
     // 42703 = column not yet added (migration not applied). Don't warn loudly —
     // it's expected until 2026-07-06_cold_supply_fixes.sql runs.
     if (error && error.code !== '42703') {

@@ -18,8 +18,13 @@
 // prior row that was merely archived as off-type (a DROP) carries no verdict —
 // that's a judgment about the article — so a genuine later launch signal for the
 // same project is still allowed through.
+//
+// 2026-12-01: "the same project" is now decided by the name key OR the address
+// of the site. Names drift between outlets ("419 NE 19th Street" / "Hazelton
+// Tower", "MAISON 171" / "Maison171 by ELIE SAAB"); the address did not.
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { sameProject, type ProjectPlace } from './project-key'
 
 export interface PriorDiscovery {
   id: string
@@ -29,38 +34,83 @@ export interface PriorDiscovery {
   title: string | null
 }
 
+// What identifies a project when looking for a row we already hold: its name
+// key and/or the address of its site (project-key.ts), plus where it is and who
+// builds it — an address alone is not unique across cities.
+export interface ProjectIdentity extends ProjectPlace {
+  project_key: string | null
+  address_key?: string | null
+}
+
 // A verdict on the project itself. Any later article about it inherits this
 // instead of landing on the board as new material.
 const INHERITED_VERDICTS = ['rejected', 'already_engaged']
 
-/**
- * Find an existing discovery for this project — across every board status and
- * BOTH discovery kinds. Prefers a row carrying an inherited verdict, so the
- * caller sees the rejection rather than an incidental duplicate.
- *
- * Matches the full 'name|city' key and the bare 'name' key, so a project filed
- * once with a city and once without still collapses to one row.
- */
-export async function findPriorDiscovery(
-  supabase: SupabaseClient,
-  projectKey: string,
-): Promise<PriorDiscovery | null> {
+const PRIOR_COLUMNS = 'id, status, work_status, discovery_kind, title'
+
+type PriorRow = PriorDiscovery & ProjectPlace
+
+/** project_key variants: the full 'name|city' key and the bare 'name' key. */
+function keyVariants(projectKey: string): string[] {
   const keys = [projectKey]
   const bare = projectKey.split('|')[0]
   if (bare && bare !== projectKey) keys.push(bare)
+  return keys
+}
 
-  const { data, error } = await supabase
-    .from('discoveries')
-    .select('id, status, work_status, discovery_kind, title')
-    .in('project_key', keys)
-    .limit(10)
+/**
+ * Every existing discovery for this project — across every board status and
+ * BOTH discovery kinds — matched by name key or by site address. An address
+ * match also needs the two rows to be in the same place or to share a developer
+ * (sameProject). Never throws: a failed or pre-migration lookup (no address_key
+ * column yet, 42703) just finds fewer rows.
+ */
+export async function findProjectRows(
+  supabase: SupabaseClient,
+  identity: ProjectIdentity,
+  opts: { excludeId?: string } = {},
+): Promise<PriorDiscovery[]> {
+  const found = new Map<string, PriorDiscovery>()
 
-  if (error || !data?.length) return null
+  if (identity.project_key) {
+    const { data } = await supabase
+      .from('discoveries')
+      .select(PRIOR_COLUMNS)
+      .in('project_key', keyVariants(identity.project_key))
+      .limit(20)
+    for (const r of (data ?? []) as PriorDiscovery[]) found.set(r.id, r)
+  }
 
-  const verdicted = data.find((r) => INHERITED_VERDICTS.includes(r.work_status ?? ''))
-  if (verdicted) return verdicted as PriorDiscovery
-  const live = data.find((r) => r.status !== 'archived')
-  return (live ?? null) as PriorDiscovery | null
+  if (identity.address_key) {
+    const { data } = await supabase
+      .from('discoveries')
+      .select(`${PRIOR_COLUMNS}, city, region, developer`)
+      .eq('address_key', identity.address_key)
+      .limit(20)
+    for (const r of (data ?? []) as PriorRow[]) {
+      if (found.has(r.id) || !sameProject(identity, r)) continue
+      found.set(r.id, { id: r.id, status: r.status, work_status: r.work_status, discovery_kind: r.discovery_kind, title: r.title })
+    }
+  }
+
+  if (opts.excludeId) found.delete(opts.excludeId)
+  return [...found.values()]
+}
+
+/**
+ * Find an existing discovery for this project. Prefers a row carrying an
+ * inherited verdict, so the caller sees the rejection rather than an incidental
+ * duplicate. Accepts a bare project_key for the callers that have nothing else.
+ */
+export async function findPriorDiscovery(
+  supabase: SupabaseClient,
+  identity: string | ProjectIdentity,
+): Promise<PriorDiscovery | null> {
+  const rows = await findProjectRows(supabase, typeof identity === 'string' ? { project_key: identity } : identity)
+  if (rows.length === 0) return null
+  const verdicted = rows.find((r) => INHERITED_VERDICTS.includes(r.work_status ?? ''))
+  if (verdicted) return verdicted
+  return rows.find((r) => r.status !== 'archived') ?? null
 }
 
 /** Does this prior row carry a verdict a new article must inherit? */

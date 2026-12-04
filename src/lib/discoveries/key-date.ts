@@ -9,7 +9,9 @@
 //
 //   • null when the article gives none; never inferred, never the publication
 //     date, never a date already past when the article ran;
-//   • a specific calendar day, with the sentence it came from;
+//   • a specific calendar day, with the sentence it came from — and that
+//     sentence has to state the day of the month ("completion is targeted for
+//     March 2027" came back as 2027-03-01 in the 2026-12-01 backfill);
 //   • the YEAR must be written in that sentence, or be unambiguous from the
 //     article's own date (the first occurrence of that day after publication,
 //     no more than ~11 months out). Otherwise null.
@@ -29,6 +31,7 @@ key_date is the NEXT PUBLIC DATE on which a party named in the article has to pr
 - NEVER infer a date, never compute one from a duration ("within 90 days"), and NEVER use the article's publication date.
 - It must be a date still ahead when the article was published. A date that already happened (the meeting was "on Tuesday", the project "opened in May") is not a key date → null.
 - The YEAR: use the year the article writes. If the sentence gives no year, use the first occurrence of that day after the article's publication date — and if you cannot tell when the article was published, return null rather than guess a year.
+- The date must belong to the project or event the article is ABOUT (the one in the title). Ignore dates that belong to other projects mentioned in passing, to related-article teasers, newsletters or webinars for readers, to a lease, a sale closing or a lottery, or to anything a named party does not have to present, submit, be heard on or launch.
 - If the article gives several such dates, return the EARLIEST one still ahead.
 - key_date_kind: hearing (a board, commission or council hears or votes on it) | approval (a decision is due) | bid_due (bids, proposals or qualifications are due) | presentation (a design presentation, e.g. competition finalists) | sales_launch | opening | delivery | other.
 - key_date_evidence: the exact sentence from the article that states the date, copied verbatim.
@@ -78,6 +81,10 @@ export function cleanKeyDate(
   const evidence = typeof raw.key_date_evidence === 'string' ? raw.key_date_evidence.trim() : ''
   // No sentence to point at = an inferred date.
   if (evidence.length < 8) return NO_DATE
+
+  // The sentence must state the day itself: a month with no day is not a date.
+  const dayOfMonth = String(Number(day.slice(8, 10)))
+  if (!evidence.includes(day) && !new RegExp(`(^|[^0-9])0?${dayOfMonth}(st|nd|rd|th)?([^0-9]|$)`).test(evidence)) return NO_DATE
 
   const pub = publishedAt ? new Date(publishedAt) : null
   const pubDay = pub && !Number.isNaN(pub.getTime())

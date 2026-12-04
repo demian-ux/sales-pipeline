@@ -19,7 +19,7 @@
 // later hits the press collapses onto the same row instead of duplicating.
 
 import { getSupabaseAdmin } from '@/lib/supabase'
-import { makeProjectKey } from './project-key'
+import { makeAddressKey, makeProjectKey } from './project-key'
 import { findPriorDiscovery, hasInheritedVerdict, noteDuplicateUrl } from './dedup'
 import { gate0Reason } from './gate0'
 import type { IngestProgress } from './processor'
@@ -37,7 +37,13 @@ export function isStructuredSource(source: StructuredSourceRow): boolean {
   return (STRUCTURED_SOURCE_TYPES as readonly string[]).includes(source.source_type ?? '')
 }
 
-const FETCH_TIMEOUT_MS = 15_000
+// The ZAP query (a filter on dcp_visibility plus a sort over the whole dataset)
+// answers in 6–8s on a good day (measured 2026-12-01), so 15s tripped on a slow
+// one and the source read "degraded: This operation was aborted". Thirty
+// seconds, one retry, and only the columns the lane reads.
+const FETCH_TIMEOUT_MS = 30_000
+const FETCH_ATTEMPTS = 2
+const ZAP_COLUMNS = 'project_id,project_name,project_brief,primary_applicant,app_filed_date,current_milestone,ulurp_non,ulurp_numbers'
 const LOOKBACK_DAYS = 120
 const MAX_RECORDS_PER_SOURCE = 100
 // DOB thresholds (handoff A3): towers or big-budget only.
@@ -257,6 +263,7 @@ async function fetchZapProjects(source: StructuredSourceRow, progress: IngestPro
   const since = lookbackIso()
   const url =
     `${source.url}?$limit=${MAX_RECORDS_PER_SOURCE}&$order=app_filed_date%20DESC` +
+    `&$select=${ZAP_COLUMNS}` +
     `&$where=${encodeURIComponent(`app_filed_date>'${since}' AND dcp_visibility='General Public'`)}`
   const records = await fetchJsonArray(url)
   progress.articles_found += records.length
@@ -314,16 +321,28 @@ async function insertStructuredSignal(
   // Dedup by address/name + city — the handoff's "dirección+sponsor, not just
   // title" requirement: the key IS the address for DOB, the project name for ZAP.
   const projectKey = makeProjectKey(signal.project_key_name ?? signal.project_name, 'New York')
-  if (projectKey) {
-    const prior = await findPriorDiscovery(supabase, projectKey)
+  // A DOB filing is named by its address: store it as the address identity too,
+  // so the press piece that later calls the building by a marketing name still
+  // collapses onto this row. (A multi-lot cluster is keyed by owner + week, not
+  // by any one address — it gets none.)
+  const addressKey = signal.project_key_name ? null : makeAddressKey({ names: [signal.project_name] })
+  const claims = [projectKey, addressKey ? `addr:${addressKey}` : null].filter((k): k is string => !!k)
+  if (claims.length > 0) {
+    const prior = await findPriorDiscovery(supabase, {
+      project_key: projectKey,
+      address_key: addressKey,
+      city: 'New York',
+      region: 'New York',
+      developer: signal.developer,
+    })
     if (prior) {
       if (hasInheritedVerdict(prior) || prior.status !== 'archived') {
         await noteDuplicateUrl(supabase, prior.id, signal.source_url)
         return 'duplicate'
       }
     }
-    if (seenProjectKeys.has(projectKey)) return 'duplicate'
-    seenProjectKeys.add(projectKey)
+    if (claims.some((k) => seenProjectKeys.has(k))) return 'duplicate'
+    for (const k of claims) seenProjectKeys.add(k)
   }
 
   // Gate-0 on the filing text (affordable/conversion noise etc. — handoff A1/C).
@@ -335,7 +354,7 @@ async function insertStructuredSignal(
   })
 
   const isOpp = signal.discovery_kind === 'opportunity_signal'
-  const { error } = await supabase.from('discoveries').insert({
+  const row: Record<string, unknown> = {
     title: signal.title,
     date_published: signal.date_published,
     source: sourceName,
@@ -373,11 +392,20 @@ async function insertStructuredSignal(
 
     project_name: signal.project_name,
     project_key: projectKey,
+    ...(addressKey ? { address_key: addressKey } : {}),
     work_status: gate0 ? 'rejected' : 'unworked',
     work_reason: gate0 ? `ingestion gate-0: ${gate0}` : null,
 
     status: 'active',
-  })
+  }
+
+  let { error } = await supabase.from('discoveries').insert(row)
+  // address_key arrived with migrations/2026-12-01_address_key.sql; until it is
+  // applied, save the filing without it rather than lose it.
+  if (error && (error.code === 'PGRST204' || error.code === '42703') && /address_key/.test(error.message)) {
+    delete row.address_key
+    ;({ error } = await supabase.from('discoveries').insert(row))
+  }
 
   if (error) {
     if (error.code === '23505') return 'duplicate'
@@ -391,20 +419,33 @@ async function insertStructuredSignal(
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 async function fetchJsonArray(url: string): Promise<JsonRecord[]> {
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json', 'User-Agent': 'OakiDiscoveries/1.0 (research reader)' },
-    })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const data = await response.json()
-    if (!Array.isArray(data)) throw new Error('Expected a JSON array (Socrata resource endpoint)')
-    return data as JsonRecord[]
-  } finally {
-    clearTimeout(timeoutId)
+  let lastError: unknown
+  for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++) {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+    try {
+      const response = await fetch(url, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json', 'User-Agent': 'OakiDiscoveries/1.0 (research reader)' },
+      })
+      if (!response.ok) {
+        // A 4xx is the query's fault and will not improve on a retry.
+        const err = new Error(`HTTP ${response.status}`)
+        if (response.status < 500 && response.status !== 429) throw Object.assign(err, { final: true })
+        throw err
+      }
+      const data = await response.json()
+      if (!Array.isArray(data)) throw Object.assign(new Error('Expected a JSON array (Socrata resource endpoint)'), { final: true })
+      return data as JsonRecord[]
+    } catch (err) {
+      // An abort is our own timeout: say so, instead of "This operation was aborted".
+      lastError = controller.signal.aborted ? new Error(`no answer in ${FETCH_TIMEOUT_MS / 1000}s (attempt ${attempt} of ${FETCH_ATTEMPTS})`) : err
+      if ((err as { final?: boolean }).final) break
+    } finally {
+      clearTimeout(timeoutId)
+    }
   }
+  throw lastError
 }
 
 function lookbackIso(): string {

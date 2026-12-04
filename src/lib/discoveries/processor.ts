@@ -19,7 +19,8 @@ import { geoFit, OUT_OF_GEO_SCORE_CAP, regionToGeo } from './target-geo'
 import { isDropSignalType } from './signal-type'
 import { gate0Reason } from './gate0'
 import { cleanKeyDate, cleanApprovalStage, reasonFirmNames } from './key-date'
-import { makeProjectKey } from './project-key'
+import { aboutNoOne, reasonBlock, selectionBlock, THIN_CONTENT_CHARS } from './reason-rules'
+import { makeAddressKey, makeProjectKey } from './project-key'
 import { findPriorDiscovery, hasInheritedVerdict, noteDuplicateUrl } from './dedup'
 import { loadRelationshipRoster } from './roster-match'
 import { loadPoolRefs, insertSignalReasons, type PoolFirmRef } from '@/lib/firm-pool/reasons'
@@ -107,6 +108,18 @@ const MAX_ANALYSIS_ATTEMPTS = 3
 // Concurrent classify→analyze chains. 3 stays well inside API rate limits
 // while cutting wall-clock roughly 3× vs the old serial loop.
 const ANALYSIS_CONCURRENCY = 3
+// Run-time budget (2026-12-01). The signals run of 1-Dec started with 53s left,
+// spent them storing raw articles, then began three analyses (each a Claude
+// call of up to 90s) and was killed at the wall with its record still
+// 'running' — reaped six hours later, nothing saved, no source named. Three
+// rules now keep a run inside its function:
+//   • no candidate STARTS in the last 20s before the deadline;
+//   • a candidate still running 15s past the deadline is abandoned (its raw
+//     article stays 'new' and the next run reclaims it) and the run record is
+//     finalized — the wall is 30s past the deadline;
+//   • candidate preparation stops at the deadline too.
+const START_CUTOFF_MS = 20_000
+const HARD_STOP_GRACE_MS = 15_000
 
 export function createIngestProgress(): IngestProgress {
   return {
@@ -193,7 +206,7 @@ export async function runIngestion(
   progress.articles_found += sourceResults.reduce((sum, r) => sum + r.articles.length, 0)
   await updateRunProgress(runId, progress, `Found ${progress.articles_found} articles`, 15)
 
-  const candidates = await prepareCandidateArticles(sourceResults, freshnessCutoff, runId, progress)
+  const candidates = await prepareCandidateArticles(sourceResults, freshnessCutoff, runId, progress, deadlineMs)
   await updateRunProgress(runId, progress, `Prepared ${candidates.length} candidates`, 40)
 
   // Process candidates with a small worker pool — the serial loop took
@@ -202,9 +215,10 @@ export async function runIngestion(
   let nextIndex = 0
   let completed = 0
 
+  let abandoned = 0
   const takeNext = (): number | null => {
     if (nextIndex >= candidates.length) return null
-    if (deadlineMs && Date.now() > deadlineMs) return null
+    if (deadlineMs && Date.now() > deadlineMs - START_CUTOFF_MS) return null
     return nextIndex++
   }
 
@@ -254,11 +268,35 @@ export async function runIngestion(
     }
   }
 
+  // A candidate may not outlive the run: past the hard stop it is abandoned.
+  // The promise itself cannot be cancelled — it is left to finish or die with
+  // the function — but the run stops waiting for it and closes its record.
+  const hardStopMs = deadlineMs ? deadlineMs + HARD_STOP_GRACE_MS : null
+  const processBounded = async (candidate: CandidateArticle): Promise<boolean> => {
+    if (hardStopMs === null) {
+      await processCandidate(candidate)
+      return true
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finished = await Promise.race([
+      processCandidate(candidate).then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), Math.max(0, hardStopMs - Date.now()))
+      }),
+    ])
+    clearTimeout(timer)
+    return finished
+  }
+
   const worker = async (): Promise<void> => {
     for (;;) {
       const idx = takeNext()
       if (idx === null) return
-      await processCandidate(candidates[idx])
+      if (!(await processBounded(candidates[idx]))) {
+        abandoned++
+        console.warn(`[ingest] Abandoned at the time limit: "${candidates[idx].article.title.slice(0, 60)}"`)
+        return
+      }
       completed++
       const pct = candidates.length === 0
         ? 95
@@ -276,9 +314,9 @@ export async function runIngestion(
     Array.from({ length: Math.min(ANALYSIS_CONCURRENCY, Math.max(candidates.length, 1)) }, worker),
   )
 
-  const deferred = candidates.length - nextIndex
+  const deferred = candidates.length - nextIndex + abandoned
   if (deferred > 0) {
-    const note = `Time budget reached — ${deferred} candidate(s) deferred to the next run`
+    const note = `Time budget reached — ${deferred} candidate(s) deferred to the next run${abandoned ? ` (${abandoned} cut off mid-analysis)` : ''}`
     progress.errors.push(note)
     console.warn(`[ingest] ${note}`)
   }
@@ -345,16 +383,31 @@ export async function runIngestion(
 
 // ─── Candidate preparation ─────────────────────────────────────────────────
 
+// `deadlineMs`: storing a few hundred raw articles is a few hundred round trips;
+// a run that started late must not spend past its deadline here.
 async function prepareCandidateArticles(
   sourceResults: SourceFetchResult[],
   freshnessCutoff: Date,
   runId: string,
   progress: IngestProgress,
+  deadlineMs?: number,
 ): Promise<CandidateArticle[]> {
   const candidates: CandidateArticle[] = []
+  const outOfTime = () => !!deadlineMs && Date.now() > deadlineMs - START_CUTOFF_MS
+  let cutShort = false
 
   for (const [sourceIndex, { source, articles, error }] of sourceResults.entries()) {
     if (candidates.length >= MAX_NEW_PER_RUN) break
+    // Out of time: keep walking the sources only to record the ones that
+    // failed to fetch — a dead feed must be named even on a run cut short.
+    if (outOfTime()) {
+      cutShort = true
+      if (error) {
+        progress.errors.push(error)
+        progress.failed_sources.push(source.name)
+      }
+      continue
+    }
 
     const prepPercent = 15 + Math.round((sourceIndex / Math.max(sourceResults.length, 1)) * 25)
     await updateRunProgress(runId, progress, `Preparing candidates from ${source.name}`, prepPercent)
@@ -370,12 +423,17 @@ async function prepareCandidateArticles(
     for (const article of articles) {
       if (candidates.length >= MAX_NEW_PER_RUN) break
       if (sourceCandidates >= MAX_PER_SOURCE) break
+      if (outOfTime()) {
+        cutShort = true
+        break
+      }
       if (!article.link || !article.title) continue
 
       const rawStatus = await storeRawArticle(article, source.url, runId)
       if (rawStatus.status === 'duplicate') {
+        // No progress write here: one per already-stored article doubled the
+        // round trips of this phase (hundreds per run) for a line nobody reads.
         progress.raw_articles_duplicate++
-        await updateRunProgress(runId, progress, `Skipping already stored articles from ${source.name}`, prepPercent)
         continue
       }
 
@@ -413,6 +471,11 @@ async function prepareCandidateArticles(
     }
   }
 
+  if (cutShort) {
+    const note = 'Time budget reached while preparing candidates — the remaining sources wait for the next run'
+    progress.errors.push(note)
+    console.warn(`[ingest] ${note}`)
+  }
   return candidates
 }
 
@@ -428,6 +491,24 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
   const supabase = getSupabaseAdmin()
   const publishedAt = article.pubDate ? safeIsoDate(article.pubDate) : null
   const analysis = await analyzeArticle(article.title, article.content, article.link, publishedAt)
+
+  // A commission or a shortlist is a claim that a firm was JUST chosen. When
+  // the page cannot support it (a portfolio URL, no news date, old news, no
+  // sentence stating the selection) the row is stored as `other` — decided
+  // here, before the event-type gate and the ICP axis read the type.
+  const notASelection = selectionBlock({
+    signal_type: analysis.signal_type,
+    selection_evidence: analysis.selection_evidence,
+    published_at: publishedAt,
+    url: resolvedUrl,
+  })
+  if (notASelection) {
+    console.log(`[ingest] ${analysis.signal_type} → other (${notASelection}): "${article.title.slice(0, 60)}"`)
+    analysis.signal_type = 'other'
+    analysis.subject_firms = []
+  }
+  // Classified from the title: saved, but never a reason to write on its own.
+  const thin = analysis.thin_content || article.content.trim().length < THIN_CONTENT_CHARS
 
   let discoveryScore = computeDiscoveryScore(analysis.scores)
   let tier: DiscoverySignalTier = analysis.signal_tier ?? scoreToTier(discoveryScore)
@@ -462,8 +543,21 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
   // project_name + city, and now matched across BOTH kinds and every board
   // status (see lib/discoveries/dedup.ts for why).
   const projectKey = makeProjectKey(analysis.project_name, analysis.city)
-  if (!isDrop && projectKey) {
-    const prior = await findPriorDiscovery(supabase, projectKey)
+  // The second identity: the address of the site (project-key.ts). Outlets
+  // disagree on a project's name; they rarely disagree on where it is.
+  const addressKey = makeAddressKey({
+    names: [analysis.project_address, analysis.project_name, analysis.title || article.title],
+    texts: [analysis.brief_summary],
+  })
+  const claims = [projectKey, addressKey ? `addr:${addressKey}` : null].filter((k): k is string => !!k)
+  if (!isDrop && claims.length > 0) {
+    const prior = await findPriorDiscovery(supabase, {
+      project_key: projectKey,
+      address_key: addressKey,
+      city: analysis.city,
+      region: analysis.region,
+      developer: analysis.developer,
+    })
     if (prior) {
       // A rejected / already_engaged verdict is about the project, so this
       // article inherits it instead of re-entering the board as fresh material.
@@ -486,12 +580,12 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     // Within-run duplicate: claim the key synchronously so a concurrent worker
     // processing the same project via a different outlet loses the race here
     // rather than both inserting.
-    if (seenProjectKeys.has(projectKey)) {
-      console.log(`[ingest] Duplicate project (already seen this run): "${analysis.project_name}" — "${article.title.slice(0, 50)}"`)
+    if (claims.some((k) => seenProjectKeys.has(k))) {
+      console.log(`[ingest] Duplicate project (already seen this run): "${analysis.project_name ?? addressKey}" — "${article.title.slice(0, 50)}"`)
       await recordAnalyzed(article, tier)
       return 'archived'
     }
-    seenProjectKeys.add(projectKey)
+    for (const k of claims) seenProjectKeys.add(k)
   }
 
   // Gate-0 (2026-08-04): standing-rulings auto-kills, mirrored at ingestion so
@@ -537,7 +631,10 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
   })
 
   const crmColumns = engagementColumns(crm, gate0)
-  const keyDate = cleanKeyDate(analysis, publishedAt)
+  // A roundup's date (an art week, an awards night) is not a date any named
+  // firm has to meet: no key date on a row that is about no one.
+  const noOne = aboutNoOne({ signal_type: analysis.signal_type, named_firm_count: namedFirms.length })
+  const keyDate = cleanKeyDate(noOne ? null : analysis, publishedAt)
   const { data: saved, error } = await insertDiscovery(supabase, {
     title: analysis.title || article.title,
     date_published: publishedAt,
@@ -566,7 +663,7 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     why_it_matters: analysis.why_it_matters,
     deep_analysis: analysis.deep_analysis,
     suggested_action: analysis.suggested_action,
-    tags: analysis.tags,
+    tags: thin ? [...new Set([...analysis.tags, 'thin-content'])] : analysis.tags,
 
     signal_tier: tier,
     discovery_score: discoveryScore,
@@ -584,6 +681,7 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
     signal_type:          analysis.signal_type,
     project_name:         analysis.project_name,
     project_key:          projectKey,
+    address_key:          addressKey,
     // Work-tracking: a firm with a LIVE relationship starts as already_engaged
     // so it drops off the new-signal board into the existing-account view; a
     // gate-0 hit enters pre-rejected with the rule that fired; everything else
@@ -643,8 +741,18 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
   // every firm the article names (plus the developer and the architect); for
   // the firm-subject types, the winner / the focus-geo finalists / the incoming
   // brokerage / the developer and architect of record (key-date.ts). Not for
-  // rows gate-0 rejected — those never reach a mail.
-  if (saved?.id && crmColumns.work_status !== 'rejected') {
+  // rows gate-0 rejected — those never reach a mail — and not when the article
+  // cannot support a reason (reason-rules.ts): no event type, a roundup, a thin
+  // read, or a project already launched with imagery.
+  const noReason = reasonBlock({
+    signal_type: analysis.signal_type,
+    named_firm_count: namedFirms.length,
+    thin,
+    incumbent_viz: analysis.incumbent_viz,
+    project_stage: analysis.project_stage,
+  })
+  if (noReason) console.log(`[ingest] No firm reason (${noReason}): "${article.title.slice(0, 60)}"`)
+  if (saved?.id && crmColumns.work_status !== 'rejected' && !noReason) {
     await saveSignalReasons(supabase, pool, saved.id, {
       ...reasonFirmNames({
         signal_type: analysis.signal_type,
@@ -740,8 +848,18 @@ async function processOpportunitySignal(
   // the same project must not live as an active launch AND an active signal
   // (Anantara Miami did exactly that on 14 Jul).
   const projectKey = makeProjectKey(analysis.event_name, analysis.city)
-  if (projectKey) {
-    const prior = await findPriorDiscovery(supabase, projectKey)
+  const addressKey = makeAddressKey({
+    names: [analysis.event_name, analysis.title || article.title],
+    texts: [analysis.brief_summary],
+  })
+  const claims = [projectKey, addressKey ? `addr:${addressKey}` : null].filter((k): k is string => !!k)
+  if (claims.length > 0) {
+    const prior = await findPriorDiscovery(supabase, {
+      project_key: projectKey,
+      address_key: addressKey,
+      city: analysis.city,
+      region: analysis.region,
+    })
     if (prior) {
       if (hasInheritedVerdict(prior)) {
         console.log(`[ingest] Inheriting ${prior.work_status} verdict for "${analysis.event_name}" — "${article.title.slice(0, 50)}"`)
@@ -756,12 +874,12 @@ async function processOpportunitySignal(
         return 'archived'
       }
     }
-    if (seenProjectKeys.has(projectKey)) {
-      console.log(`[ingest] Duplicate opportunity event (already seen this run): "${analysis.event_name}" — "${article.title.slice(0, 50)}"`)
+    if (claims.some((k) => seenProjectKeys.has(k))) {
+      console.log(`[ingest] Duplicate opportunity event (already seen this run): "${analysis.event_name ?? addressKey}" — "${article.title.slice(0, 50)}"`)
       await recordAnalyzed(article, tier)
       return 'archived'
     }
-    seenProjectKeys.add(projectKey)
+    for (const k of claims) seenProjectKeys.add(k)
   }
 
   // LOCKED RULE (deterministic, not prompt-dependent): never propose emailing
@@ -815,7 +933,14 @@ async function processOpportunitySignal(
   }))
 
   const crmColumns = engagementColumns(crm, gate0)
-  const keyDate = cleanKeyDate(analysis, publishedAt)
+  // Same two guards as the launch lane (reason-rules.ts): a thin read is saved
+  // without a reason, and a roundup carries neither a reason nor a key date.
+  // The upstream lane has no signal_type; its competitions segment is the one
+  // place where many named firms are the event itself (the finalists).
+  const thin = analysis.thin_content || article.content.trim().length < THIN_CONTENT_CHARS
+  const reasonType = analysis.segment === 'competitions' ? 'competition_shortlist' : null
+  const noOne = aboutNoOne({ signal_type: reasonType, named_firm_count: namedFirms.length })
+  const keyDate = cleanKeyDate(noOne ? null : analysis, publishedAt)
   const { data: saved, error } = await insertDiscovery(supabase, {
     title: analysis.title || article.title,
     date_published: publishedAt,
@@ -833,7 +958,7 @@ async function processOpportunitySignal(
     why_it_matters: analysis.why_it_matters,
     deep_analysis: analysis.deep_analysis,
     suggested_action: analysis.suggested_action,
-    tags: analysis.tags,
+    tags: thin ? [...new Set([...analysis.tags, 'thin-content'])] : analysis.tags,
 
     signal_tier: tier,
     discovery_score: score,         // mirror → drives combined_score + sort
@@ -864,6 +989,7 @@ async function processOpportunitySignal(
     // Reused identity + CRM-cross-ref + fit columns
     project_name: analysis.event_name,
     project_key: projectKey,
+    address_key: addressKey,
     ...crmColumns,
     ...keyDate,
     fit_tier: fitTier,
@@ -887,7 +1013,9 @@ async function processOpportunitySignal(
 
   // A reason to write on every pool firm the article NAMES. The example firms
   // get none: the category join reaches them, computed, as before.
-  if (saved?.id && crmColumns.work_status !== 'rejected') {
+  const noReason = reasonBlock({ signal_type: reasonType, named_firm_count: namedFirms.length, thin })
+  if (noReason) console.log(`[ingest] No firm reason (${noReason}): "${article.title.slice(0, 60)}"`)
+  if (saved?.id && crmColumns.work_status !== 'rejected' && !noReason) {
     await saveSignalReasons(supabase, pool, saved.id, {
       names: namedFirms.map((f) => f.firm),
       reason: analysis.signal_event || analysis.title || article.title,
@@ -1082,7 +1210,7 @@ async function enrichArticleForAnalysis(
   return { ...article, content: enrichedContent }
 }
 
-async function fetchArticleText(url: string): Promise<string | null> {
+export async function fetchArticleText(url: string): Promise<string | null> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), ARTICLE_FETCH_TIMEOUT_MS)
 
@@ -1171,24 +1299,24 @@ function cleanNamedFirms(firms: NamedFirm[] | null | undefined): NamedFirm[] {
   return out
 }
 
-// Insert a discovery row. `named_firms` arrived with
-// supabase/migrations/2026-11-26_firm_geo_targeting.sql; if that migration is
-// not applied yet PostgREST rejects the unknown column, so retry once without
-// it rather than lose the discovery (the scope decision was already made in
-// code — only the stored HQ detail is dropped).
+// Insert a discovery row. `named_firms` (2026-11-26) and `address_key`
+// (2026-12-01) arrived with migrations; if one is not applied yet PostgREST
+// rejects the unknown column, so retry once without it rather than lose the
+// discovery (the decisions were already made in code — only the stored detail
+// is dropped).
 async function insertDiscovery(
   supabase: ReturnType<typeof getSupabaseAdmin>,
   row: Record<string, unknown>,
 ) {
   const first = await supabase.from('discoveries').insert(row).select('id').single()
-  const missingColumn =
-    first.error &&
-    (first.error.code === 'PGRST204' || first.error.code === '42703') &&
-    /named_firms/.test(first.error.message)
-  if (!missingColumn) return first
-  console.warn('[ingest] discoveries.named_firms missing — apply supabase/migrations/2026-11-26_firm_geo_targeting.sql. Inserting without it.')
-  const { named_firms: _dropped, ...rest } = row
-  void _dropped
+  const missing =
+    first.error && (first.error.code === 'PGRST204' || first.error.code === '42703')
+      ? /named_firms|address_key/.exec(first.error.message)?.[0]
+      : undefined
+  if (!missing) return first
+  console.warn(`[ingest] discoveries.${missing} missing — apply the latest files in supabase/migrations/. Inserting without it.`)
+  const rest = { ...row }
+  delete rest[missing]
   return supabase.from('discoveries').insert(rest).select('id').single()
 }
 
