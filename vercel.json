@@ -6,12 +6,20 @@
       "schedule": "0 */6 * * *"
     },
     {
+      "path": "/api/discoveries/ingest/signals",
+      "schedule": "10 */6 * * *"
+    },
+    {
       "path": "/api/seats/run",
       "schedule": "30 6 * * *"
     },
     {
       "path": "/api/seats/poll",
       "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/gmail/sync-sent",
+      "schedule": "40 9 * * *"
     }
   ]
 }
