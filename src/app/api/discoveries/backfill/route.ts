@@ -39,6 +39,19 @@
 //     back to `unworked` (or `rejected` by gate-0). No Claude. Dry run unless
 //     dry_run is false; the response lists changed_ids so an apply can be undone.
 //
+//   POST /api/discoveries/backfill { "mode": "address_keys", "dry_run": true }
+//     Fills discoveries.address_key (2026-12-01: the address of the site as a
+//     second project identity) from the stored name, title and summary, and
+//     lists the projects held as more than one live row. No Claude. Dry run
+//     unless dry_run is false.
+//
+//   POST /api/discoveries/backfill { "mode": "key_dates", "limit": 40, "after": null, "dry_run": true }
+//     Extracts key_date / key_date_kind / approval_stage for active, unworked
+//     rows of the last 45 days (window_days). Claude-bound — `limit` rows per
+//     call; pass the response's next_after as `after` and call until remaining
+//     is 0. Roundups and rows with no event type are skipped. Dry run unless
+//     dry_run is false.
+//
 // Same auth as ingest (lib/auth.ts: isIngestAuthorized) — Bearer ${INGEST_SECRET}
 // or a valid session cookie. Start with dry_run:true to preview.
 
@@ -54,6 +67,7 @@ import {
   backfillOffGeo,
   backfillRelationship,
 } from '@/lib/discoveries/backfill'
+import { backfillAddressKeys, backfillKeyDates } from '@/lib/discoveries/backfill-dec'
 
 export const maxDuration = 300
 
@@ -104,8 +118,24 @@ export async function POST(request: NextRequest) {
       const windowDays = Math.min(Math.max(parseInt(String(body.window_days ?? 120), 10) || 120, 1), 365)
       return Response.json(await backfillRelationship(windowDays, body.dry_run !== false))
     }
+    if (mode === 'address_keys') {
+      return Response.json(await backfillAddressKeys(body.dry_run !== false))
+    }
+    if (mode === 'key_dates') {
+      const windowDays = Math.min(Math.max(parseInt(String(body.window_days ?? 45), 10) || 45, 1), 120)
+      return Response.json(
+        await backfillKeyDates({
+          limit: Math.min(Math.max(parseInt(String(body.limit ?? 40), 10) || 40, 1), 80),
+          dryRun: body.dry_run !== false,
+          windowDays,
+          after: typeof body.after === 'string' ? body.after : null,
+          // Stop starting new rows 40s inside the function's wall.
+          deadlineMs: Date.now() + (maxDuration - 40) * 1000,
+        }),
+      )
+    }
     return Response.json(
-      { error: `Unknown mode "${mode}" — use "gate" | "links" | "engaged" | "excavate" | "ageout" | "off_geo" | "relationship"` },
+      { error: `Unknown mode "${mode}" — use "gate" | "links" | "engaged" | "excavate" | "ageout" | "off_geo" | "relationship" | "address_keys" | "key_dates"` },
       { status: 400 },
     )
   } catch (err) {

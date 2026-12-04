@@ -1,0 +1,321 @@
+{
+  "processed": 403,
+  "dated": 24,
+  "staged": 23,
+  "no_text": 94,
+  "errors": [
+    "5a86328a: Claude output failed schema validation: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"object\",\n    \"received\": \"array\",\n    \"path\": [],\n    \"message\": \"Expected object, received array\"\n  }\n]",
+    "d23d69f1: Claude output failed schema validation: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"object\",\n    \"received\": \"array\",\n    \"path\": [],\n    \"message\": \"Expected object, received array\"\n  }\n]",
+    "e6dc129c: Claude output failed schema validation: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"object\",\n    \"received\": \"array\",\n    \"path\": [],\n    \"message\": \"Expected object, received array\"\n  }\n]",
+    "0871a80c: Claude output failed schema validation: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"object\",\n    \"received\": \"array\",\n    \"path\": [],\n    \"message\": \"Expected object, received array\"\n  }\n]",
+    "48a0a16d: Claude output failed schema validation: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"object\",\n    \"received\": \"array\",\n    \"path\": [],\n    \"message\": \"Expected object, received array\"\n  }\n]"
+  ],
+  "samples": [
+    {
+      "id": "3523abc4-b3f3-451b-b61e-df1055684d6b",
+      "title": "Infinity Collective Tweaks Plans for Miami Beach Project at Former Shvo Site",
+      "key_date": "2026-12-08",
+      "kind": "hearing",
+      "evidence": "The Miami Beach Planning Board is scheduled to hear the PBDW Architects-designed application on Dec. 8 after approving the initial plans in April."
+    },
+    {
+      "id": "335c47ff-2b5a-4d6c-b60b-8ef0fe02a120",
+      "title": "Homebuilding giant Lennar revealed as buyer of Boynton Beach Mall",
+      "key_date": "2027-01-15",
+      "kind": "other",
+      "evidence": "The mall is expected to close Jan. 15."
+    },
+    {
+      "id": "ea2917c0-b576-4aa8-84fb-416da19963f3",
+      "title": "Former Miami Beach Mayor Philip Levine Plans South Beach Office Development",
+      "key_date": "2026-12-08",
+      "kind": "hearing",
+      "evidence": "The Miami Beach Planning Board is scheduled to hear the application on Dec. 8."
+    },
+    {
+      "id": "364eecf2-977d-4761-b88a-8774ad3407cf",
+      "title": "A Miami Developer Will Let Buyers Pay for Townhomes in Kaspa Crypto",
+      "key_date": "2027-03-01",
+      "kind": "delivery",
+      "evidence": "Completion is targeted for March 2027, according to the company's press release distributed through Webdisclosure."
+    },
+    {
+      "id": "3ade5f4e-bf04-4b58-8ef8-168f442597a8",
+      "title": "RFP: Redevelopment of Parcel within Mohawk Valley Psychiatric Center Campus for ",
+      "key_date": "2027-02-01",
+      "kind": "bid_due",
+      "evidence": "Responses to the RFP are due by Feb. 1, 2027."
+    },
+    {
+      "id": "90ec04d3-0883-4e5f-a25a-1ddad0f1b0d0",
+      "title": "Tulane University plans downtown campus expansion and transformation of former C",
+      "key_date": "2026-12-11",
+      "kind": "other",
+      "evidence": "On Friday, Dec. 11, Fitts will deliver a State of the University address to employees at the Tulane National Biomedical Research Center in Covington."
+    },
+    {
+      "id": "663c3195-0beb-4643-b7f5-c3d49b806ec7",
+      "title": "L'Odyss\u00e9e, Parc Ast\u00e9rix's new hotel: bookings are now open",
+      "key_date": "2027-03-26",
+      "kind": "opening",
+      "evidence": "This grand caravanserai, with 300 themed rooms, will welcome its first guests from March 26, 2027, with four destinations on the itinerary: Egypt, Phoenicia, Persia and Mesopotamia."
+    },
+    {
+      "id": "99e39e6b-a638-4c64-b392-c7c68f60ce90",
+      "title": "New fine dining restaurant and sports bar with rooftop patio part of downtown El",
+      "key_date": "2027-03-01",
+      "kind": "other",
+      "evidence": "The developers plan to close on the sale by March 1, 2027."
+    },
+    {
+      "id": "7cd4c1a6-e6bf-4542-8902-2ca07f3e8238",
+      "title": "Earth Craft at the U.S. Pavilion Will Trace the Work of Builders at the 2027 Ven",
+      "key_date": "2027-05-08",
+      "kind": "opening",
+      "evidence": "The exhibition will occupy the United States Pavilion at the Giardini della Biennale between May 8 and November 21, 2027, tracing earthen materials from the ground to finished buildings."
+    },
+    {
+      "id": "d029f1a1-6dee-40fd-a9fa-139e73c4aa43",
+      "title": "ICA Miami Appoints Gensler to Design Second Museum Building in Miami Design Dist",
+      "key_date": "2026-12-01",
+      "kind": "opening",
+      "evidence": "In New Mexico, the 31,000-square-foot New Mexico Literacy Institute, designed by Multistudio and Design Plus Architects, is scheduled to open in December 2026, bringing educational, recreational, and community spaces together in a statewide literacy center."
+    },
+    {
+      "id": "e315b149-aa28-47c0-b288-44914fd927f7",
+      "title": "Grimshaw Begins Rebuilding Former School Turned Community Center in Chinatown, N",
+      "key_date": "2026-12-05",
+      "kind": "opening",
+      "evidence": "KAI Water Culture House by Kengo Kuma & Associates, Cornelius V\u00f6ge Atelier for Architecture, and Vilhelm Lauritzen Architects is set to open in Copenhagen on December 5."
+    },
+    {
+      "id": "fb3157ce-4ce6-4abe-bc2d-666d516c75c0",
+      "title": "David Martin hits another hurdle in Miami Seaquarium redevelopment as court-orde",
+      "key_date": "2026-12-30",
+      "kind": "approval",
+      "evidence": "Time is of the essence for Martin, who was required by federal bankruptcy court to secure a 99-year lease with the county by Dec. 30 in order to redevelop the former Virginia Key theme"
+    },
+    {
+      "id": "8ba20c5e-0816-4355-a123-579043263d19",
+      "title": "Repair Needs Spark Plan to Build New Sheepshead Bay Library",
+      "key_date": "2029-06-30",
+      "kind": "other",
+      "evidence": "The Homecrest Library will close in 2029, ahead of the end of its lease on June 30 of that year, and the Sheepshead Bay Library will shutter the following summer."
+    },
+    {
+      "id": "2d1c12d0-06ec-486a-8aa0-30797adfb149",
+      "title": "268 Affordable Apartments on Van Cortlandt Park in the Bronx Available, from $83",
+      "key_date": "2027-01-12",
+      "kind": "other",
+      "evidence": "Qualifying New Yorkers can apply for the apartments until January 12, 2027 ."
+    },
+    {
+      "id": "ba16d724-d627-402f-9bd2-d8db82c4fa7d",
+      "title": "Williams commits $20M toward expansion of Tulsa Performing Arts Center",
+      "key_date": "2028-06-01",
+      "kind": "other",
+      "evidence": "TPAC said the newly renovated and expanded complex is scheduled to reopen in fall 2030 after a construction hiatus that begins June 1, 2028."
+    },
+    {
+      "id": "3846cb9d-0eb7-4aa0-85bd-1448cfd22021",
+      "title": "Open Call for Curator of Cyprus' Participation at the 2027 Venice Architecture B",
+      "key_date": "2026-12-15",
+      "kind": "bid_due",
+      "evidence": "Deadline: 15 December 2026, 2pm"
+    },
+    {
+      "id": "b8df408f-5751-4d39-80d4-b0c00c291036",
+      "title": "Williams commits $20M toward expansion of Tulsa Performing Arts Center",
+      "key_date": "2028-06-01",
+      "kind": "other",
+      "evidence": "TPAC said the newly renovated and expanded complex is scheduled to reopen in fall 2030 after a construction hiatus that begins June 1, 2028."
+    },
+    {
+      "id": "1e560dc7-eeaf-469d-8af2-d23d5a51c9ce",
+      "title": "Sundance Mountain Resort Enters a New Era for the 2026-27 Ski Season",
+      "key_date": "2026-12-04",
+      "kind": "opening",
+      "evidence": "Sundance plans to open for skiing on December 4, 2026, conditions permitting."
+    },
+    {
+      "id": "a751b94f-677a-4ec2-bb5e-400d9ab269b7",
+      "title": "Mamdani Administration Puts 12 Neighborhoods on Fast Track for Affordable Housin",
+      "key_date": "2027-01-01",
+      "kind": "other",
+      "evidence": "Today, New York City Mayor Zohran Kwame Mamdani and Department of City Planning (DCP) Director Sideya Sherman announced the 12 community districts where the voter-approved Affordable Housing Fast Track will take effect in January 2027, bringing the City one step closer to a housing system where every neighborhood does its part to meet the needs of New Yorkers."
+    },
+    {
+      "id": "24f99252-9621-4e86-a38c-8917726563aa",
+      "title": "Aspen Airport Modernization Program \u2013 Community Open House on New Terminal Desig",
+      "key_date": "2026-12-16",
+      "kind": "presentation",
+      "evidence": "The public is invited to attend an open house on Dec. 16 to learn about the latest developments in the Airport Modernization Program."
+    },
+    {
+      "id": "0828cec5-7929-4688-8a0e-1504da2b4990",
+      "title": "Pitkin County Aspen Airport Modernization Program and New Terminal Design Ahead ",
+      "key_date": "2026-12-16",
+      "kind": "other",
+      "evidence": "Pitkin County, Colorado, will hold the next \"Ready Together: Community Open House\" on Wednesday, Dec. 16, in the Dunaway Room at the Pitkin County Library, 120 N Mill St. in Aspen."
+    },
+    {
+      "id": "154a9355-6e5f-4599-b902-f2e88d4dd095",
+      "title": "JetBlue Unveils New First-Class Service At Northeast Airports: What To Know",
+      "key_date": "2026-12-08",
+      "kind": "opening",
+      "evidence": "Tuesday, Dec. 8: Boston (BOS) to and from Fort Lauderdale, Florida (FLL)."
+    },
+    {
+      "id": "9f6851a9-f35c-47bd-aca8-19cbf16fbe7c",
+      "title": "Sublette County Overturns Building Permit For Billionaire Ricketts' Luxury Resor",
+      "key_date": "2027-02-09",
+      "kind": "hearing",
+      "evidence": "They declined to decide that question Tuesday, setting a contested-case hearing for Feb. 9, 2027."
+    },
+    {
+      "id": "c7d9afa8-ada4-49c7-aca6-cb69ade7497b",
+      "title": "The Hoxton to debut branded residences in masterplan NOMA",
+      "key_date": "2026-12-07",
+      "kind": "other",
+      "evidence": "REGISTER HERE : WEBINAR | TRENDS 2027 | December 7, 14:00 \u2013 15:00 GMT |"
+    }
+  ],
+  "recheck": {
+    "note": "The first pass wrote 24 dates. They were re-read the same day with the tightened rule (the sentence must state the day of the month; the date must be about the project in the title; kind \"other\" is not accepted in a backfill). 13 rows were cleared, 11 kept.",
+    "cleared": [
+      {
+        "id": "335c47ff-2b5a-4d6c-b60b-8ef0fe02a120",
+        "title": "Homebuilding giant Lennar revealed as buyer of Boynton Beach Mall",
+        "was": "2027-01-15 other"
+      },
+      {
+        "id": "364eecf2-977d-4761-b88a-8774ad3407cf",
+        "title": "A Miami Developer Will Let Buyers Pay for Townhomes in Kaspa Crypto",
+        "was": "2027-03-01 delivery"
+      },
+      {
+        "id": "90ec04d3-0883-4e5f-a25a-1ddad0f1b0d0",
+        "title": "Tulane University plans downtown campus expansion and transformation of former C",
+        "was": "2026-12-11 other"
+      },
+      {
+        "id": "99e39e6b-a638-4c64-b392-c7c68f60ce90",
+        "title": "New fine dining restaurant and sports bar with rooftop patio part of downtown El",
+        "was": "2027-03-01 other"
+      },
+      {
+        "id": "d029f1a1-6dee-40fd-a9fa-139e73c4aa43",
+        "title": "ICA Miami Appoints Gensler to Design Second Museum Building in Miami Design Dist",
+        "was": "2026-12-01 opening"
+      },
+      {
+        "id": "e315b149-aa28-47c0-b288-44914fd927f7",
+        "title": "Grimshaw Begins Rebuilding Former School Turned Community Center in Chinatown, N",
+        "was": "2026-12-05 opening"
+      },
+      {
+        "id": "8ba20c5e-0816-4355-a123-579043263d19",
+        "title": "Repair Needs Spark Plan to Build New Sheepshead Bay Library",
+        "was": "2029-06-30 other"
+      },
+      {
+        "id": "2d1c12d0-06ec-486a-8aa0-30797adfb149",
+        "title": "268 Affordable Apartments on Van Cortlandt Park in the Bronx Available, from $83",
+        "was": "2027-01-12 other"
+      },
+      {
+        "id": "ba16d724-d627-402f-9bd2-d8db82c4fa7d",
+        "title": "Williams commits $20M toward expansion of Tulsa Performing Arts Center",
+        "was": "2028-06-01 other"
+      },
+      {
+        "id": "b8df408f-5751-4d39-80d4-b0c00c291036",
+        "title": "Williams commits $20M toward expansion of Tulsa Performing Arts Center",
+        "was": "2028-06-01 other"
+      },
+      {
+        "id": "a751b94f-677a-4ec2-bb5e-400d9ab269b7",
+        "title": "Mamdani Administration Puts 12 Neighborhoods on Fast Track for Affordable Housin",
+        "was": "2027-01-01 other"
+      },
+      {
+        "id": "0828cec5-7929-4688-8a0e-1504da2b4990",
+        "title": "Pitkin County Aspen Airport Modernization Program and New Terminal Design Ahead ",
+        "was": "2026-12-16 other"
+      },
+      {
+        "id": "c7d9afa8-ada4-49c7-aca6-cb69ade7497b",
+        "title": "The Hoxton to debut branded residences in masterplan NOMA",
+        "was": "2026-12-07 other"
+      }
+    ],
+    "kept": [
+      {
+        "id": "3523abc4-b3f3-451b-b61e-df1055684d6b",
+        "title": "Infinity Collective Tweaks Plans for Miami Beach Project at Former Shvo Site",
+        "key_date": "2026-12-08",
+        "kind": "hearing"
+      },
+      {
+        "id": "ea2917c0-b576-4aa8-84fb-416da19963f3",
+        "title": "Former Miami Beach Mayor Philip Levine Plans South Beach Office Development",
+        "key_date": "2026-12-08",
+        "kind": "hearing"
+      },
+      {
+        "id": "3ade5f4e-bf04-4b58-8ef8-168f442597a8",
+        "title": "RFP: Redevelopment of Parcel within Mohawk Valley Psychiatric Center Campus for ",
+        "key_date": "2027-02-01",
+        "kind": "bid_due"
+      },
+      {
+        "id": "663c3195-0beb-4643-b7f5-c3d49b806ec7",
+        "title": "L'Odyss\u00e9e, Parc Ast\u00e9rix's new hotel: bookings are now open",
+        "key_date": "2027-03-26",
+        "kind": "opening"
+      },
+      {
+        "id": "7cd4c1a6-e6bf-4542-8902-2ca07f3e8238",
+        "title": "Earth Craft at the U.S. Pavilion Will Trace the Work of Builders at the 2027 Ven",
+        "key_date": "2027-05-08",
+        "kind": "opening"
+      },
+      {
+        "id": "fb3157ce-4ce6-4abe-bc2d-666d516c75c0",
+        "title": "David Martin hits another hurdle in Miami Seaquarium redevelopment as court-orde",
+        "key_date": "2026-12-30",
+        "kind": "approval"
+      },
+      {
+        "id": "3846cb9d-0eb7-4aa0-85bd-1448cfd22021",
+        "title": "Open Call for Curator of Cyprus' Participation at the 2027 Venice Architecture B",
+        "key_date": "2026-12-15",
+        "kind": "bid_due"
+      },
+      {
+        "id": "1e560dc7-eeaf-469d-8af2-d23d5a51c9ce",
+        "title": "Sundance Mountain Resort Enters a New Era for the 2026-27 Ski Season",
+        "key_date": "2026-12-04",
+        "kind": "opening"
+      },
+      {
+        "id": "24f99252-9621-4e86-a38c-8917726563aa",
+        "title": "Aspen Airport Modernization Program \u2013 Community Open House on New Terminal Desig",
+        "key_date": "2026-12-16",
+        "kind": "presentation"
+      },
+      {
+        "id": "154a9355-6e5f-4599-b902-f2e88d4dd095",
+        "title": "JetBlue Unveils New First-Class Service At Northeast Airports: What To Know",
+        "key_date": "2026-12-08",
+        "kind": "opening"
+      },
+      {
+        "id": "9f6851a9-f35c-47bd-aca8-19cbf16fbe7c",
+        "title": "Sublette County Overturns Building Permit For Billionaire Ricketts' Luxury Resor",
+        "key_date": "2027-02-09",
+        "kind": "hearing"
+      }
+    ]
+  }
+}
