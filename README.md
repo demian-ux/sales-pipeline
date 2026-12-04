@@ -52,7 +52,8 @@ API from a sandbox; the sections below document what that surface covers.
   when `create_if_missing` is given), logs the Email interaction, advances
   New Lead/Held/Nurture/Dormant → Contacted, sets `next_followup_date`
   = sent_at + 7d. Idempotent on (email, gmail_thread_id, sent_at): replays
-  return `200 { already_logged: true }`.
+  return `200 { already_logged: true }`. Sends that never reach this endpoint
+  are picked up from Gmail by the daily sent-mail pass (see 2026-12-01 below).
 - `POST /api/leads/batch` — array of leads (or `{ leads: [...] }`), max 500;
   per-item `{ ok, lead_id | error }`, same order as sent. Reads Leads and
   Companies once, decides duplicates and firms in memory, then writes the new
@@ -217,6 +218,68 @@ API from a sandbox; the sections below document what that surface covers.
     /api/sources/{id}/checked { note, found }` stamps a reading; `GET
     /api/research/last-run` lists the ones that are due in `sources_health`
     with `health: "due"`, and `sources_summary` gains `manual` / `manual_due`.
+
+- **What the first v6.8 run found (2026-12-01).**
+  - **The lead learns about the send.** `GET /api/gmail/sync-sent` (daily cron)
+    and `POST /api/gmail/sync-sent { since?: "YYYY-MM-DD", dry_run?: boolean }`
+    read Gmail's Sent folder through the app's own connection (headers only)
+    and, for every recipient that is a lead: log one Email/Outbound interaction
+    per mail (deduplicated by `gmail_message_id`, or by lead + day + thread for
+    rows `log-send` or a person wrote), advance `New Lead → Contacted` (no other
+    stage is touched), move `last_touch_date` forward, then recompute
+    `firm_pool.crm_relationship` / `crm_leads`. Without `since` it continues
+    from its own watermark. The response lists `lead_changes` (with the prior
+    stage and date), `firm_changes`, `do_not_contact` and `interaction_ids`.
+    Gmail is read at 4 messages a second (the project's quota), so a year takes
+    ~20 minutes: backfill with `scripts/sync-sent-mail.ts --since=… [--apply]`,
+    not through the route. Auth: cron secret, `INGEST_SECRET`, session or API key.
+  - `crm_relationship` / `crm_leads` are a snapshot of the Leads sheet. A lead
+    belongs to a firm through `linked_company_id` or the same normalized company
+    name. The snapshot is rewritten by the sent-mail pass and by every read of
+    the review queue (which also uses the live value for its own order).
+  - `GET /api/firm-pool/review-queue` rows gain `mails_sent`; the response gains
+    `drafts_complete`. A firm is also kept OUT of the queue when one of its
+    reasons was marked `used` in the last 21 days, or when a Gmail draft saved in
+    the last 21 days is addressed to one of its leads (a scheduled mail is a
+    draft until the sender fires it). `drafts_complete: false` means Gmail could
+    not be read and that check did not run.
+  - **Ingestion creates fewer reasons** (`src/lib/discoveries/reason-rules.ts`).
+    No reason when `signal_type` is `other`; when the article names more than six
+    firms (a roundup — except a `competition_shortlist`); when the analysis says
+    it read only the title (the row is tagged `thin-content`); or when the
+    project is launched with imagery (`incumbent_viz` set, or sales launched —
+    except `sales_team_change`). A row that is about no one carries no
+    `key_date` either. `commission_won` / `competition_shortlist` are stored as
+    `other` unless the article is dated, at most 90 days old, not a project or
+    portfolio URL, and quotes the sentence stating the selection. Reasons loaded
+    by hand (`POST /api/discoveries` with `firm_names`) are not gated.
+  - **One project, one verdict.** Discoveries carry `address_key`, the
+    normalized street address of the site (`419 ne 19 st`), next to
+    `project_key`; ingestion, the DOB lane and the manual load all dedup on
+    either. Two rows with the same address are the same project when they are in
+    the same place or share a developer. `PATCH /api/discoveries/{id}` (and
+    `POST`) with `work_status: drafted | rejected | already_engaged` carries the
+    verdict to the other unjudged rows (`unworked` / `benched`) of the same
+    project and returns `carried: { carried_to, reasons_dismissed,
+    reasons_repointed }`: rejected / already_engaged dismiss the open reasons
+    (the row's own too); drafted re-points the siblings' reasons to the drafted
+    row and dismisses duplicates. A rejection whose `work_reason` says
+    "duplicate" judges the row, not the project, and is not carried. Needs
+    `supabase/migrations/2026-12-01_address_key.sql`; without it everything
+    still runs on `project_key` alone.
+  - `POST /api/discoveries/backfill { "mode": "address_keys" }` fills
+    `address_key` on existing rows and lists the projects held as several live
+    rows; `{ "mode": "key_dates", "limit": 40, "after": null }` extracts
+    `key_date` / `approval_stage` for active, unworked rows of the last 45 days
+    (Claude-bound: pass `next_after` back as `after` until `remaining` is 0).
+    Both are dry runs unless `"dry_run": false`.
+  - **Runs.** Opportunity signals have their own cron
+    (`GET /api/discoveries/ingest/signals`, ten minutes after the launch lane)
+    instead of the tail of the launch lane's function. A run no longer outlives
+    its function: nothing starts in the last 20s before the deadline, an
+    analysis still running 15s past it is abandoned (the article is retried next
+    run), and a cron mode with under 90s left is skipped. A run reaped as stale
+    keeps the step it died on in `current_step`.
 
 ### Still UI-only (needs Chrome)
 

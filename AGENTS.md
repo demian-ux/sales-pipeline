@@ -68,14 +68,15 @@ src/app/
 
 middleware.ts                       # Auth gate (Edge runtime). Off when APP_PASSWORD/SESSION_SECRET unset.
 supabase/schema.sql                 # Idempotent schema for Supabase tables.
-vercel.json                         # Cron: GET /api/discoveries/ingest every 6h.
+vercel.json                         # Crons: ingest (launches) + ingest/signals every 6h, seats, daily Gmail sent-mail pass.
 ```
 
 ## Auth model
 
 Single-user. `middleware.ts` checks an HMAC-signed cookie on every non-public
 route. Public paths: `/login`, `/api/auth/*`, `/api/gmail/callback` (Google
-can't include our cookie), `/api/discoveries/ingest` (cron/bearer protected).
+can't include our cookie), `/api/discoveries/ingest` and `/api/gmail/sync-sent`
+(cron/bearer protected).
 
 Two env vars required for auth to be on: `APP_PASSWORD` (8+ chars) and
 `SESSION_SECRET` (32+ chars). If either is missing, auth is off and the app is
