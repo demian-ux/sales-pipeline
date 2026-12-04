@@ -8,7 +8,7 @@
 //     cookie. UI routes redirect to /login; API routes get a 401.
 //   - Public paths: /login, /api/auth/*, /api/gmail/callback (Google OAuth
 //     redirect — Google can't include our cookie), /api/discoveries/ingest
-//     (cron + bearer-protected; no cookie possible).
+//     and /api/gmail/sync-sent (cron + bearer-protected; no cookie possible).
 //   - Always injects an x-pathname header so the root layout can decide
 //     whether to render the sidebar (skipped on /login).
 //
@@ -37,6 +37,8 @@ const PUBLIC_PREFIXES = [
   // Seats worker crons — bearer/cron protected in-route (no cookie possible).
   '/api/seats/run',
   '/api/seats/poll',
+  // Sent-mail pass cron — cron/bearer/API-key protected in-route.
+  '/api/gmail/sync-sent',
 ]
 
 function isPublic(pathname: string): boolean {
@@ -71,7 +73,8 @@ export async function middleware(request: NextRequest) {
     if (
       pathname.startsWith('/api/discoveries/ingest') ||
       pathname.startsWith('/api/seats/run') ||
-      pathname.startsWith('/api/seats/poll')
+      pathname.startsWith('/api/seats/poll') ||
+      pathname.startsWith('/api/gmail/sync-sent')
     ) return passThrough(request)
     return new NextResponse(
       'Auth not configured: set APP_PASSWORD and SESSION_SECRET in the environment.',

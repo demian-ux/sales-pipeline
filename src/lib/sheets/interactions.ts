@@ -1,6 +1,6 @@
 import type { Interaction } from '../types'
 import { mockInteractions } from '../mock-data'
-import { USE_MOCK, readTab, appendRowByMap, rowsToObjects, withFallback, deleteRowsAt } from './client'
+import { USE_MOCK, readTab, appendRowByMap, appendRowsByMap, rowsToObjects, withFallback, deleteRowsAt } from './client'
 import { sessionCache } from './cache'
 
 const TAB = 'Interactions'
@@ -36,6 +36,26 @@ export async function saveInteraction(interaction: Interaction): Promise<void> {
     return
   }
   await appendRowByMap(TAB, interactionToMap(interaction), INTERACTION_COLUMNS)
+}
+
+// Write-path read: THROWS on a failed read. getInteractions() degrades to []
+// instead, which would make every mail look unlogged and switch the duplicate
+// guard off without anyone noticing.
+export async function readInteractionsSnapshot(): Promise<Interaction[]> {
+  if (USE_MOCK) return getInteractions()
+  return rowsToObjects<Interaction>(await readTab(TAB, { fresh: true }))
+}
+
+// Appends N interactions in ONE Sheets call per 500 rows.
+export async function saveInteractions(interactions: Interaction[]): Promise<void> {
+  if (interactions.length === 0) return
+  if (USE_MOCK) {
+    sessionCache.interactions.unshift(...[...interactions].reverse())
+    return
+  }
+  for (let i = 0; i < interactions.length; i += 500) {
+    await appendRowsByMap(TAB, interactions.slice(i, i + 500).map(interactionToMap), INTERACTION_COLUMNS)
+  }
 }
 
 export async function deleteInteraction(interactionId: string): Promise<boolean> {

@@ -11,6 +11,7 @@ export {
   deleteLead,
   bulkDeleteLeads,
   bulkUpdateLeads,
+  updateLeadsFields,
   bulkAssignCampaign,
   clearLeadCampaign,
 } from './leads'
@@ -25,7 +26,7 @@ export {
   clearOpportunityCampaign,
 } from './opportunities'
 export { getResearchFindings, getResearchForLead, saveResearchFinding } from './research'
-export { getInteractions, getInteractionsForLead, saveInteraction, deleteInteraction } from './interactions'
+export { getInteractions, getInteractionsForLead, readInteractionsSnapshot, saveInteraction, saveInteractions, deleteInteraction } from './interactions'
 export { getAIInsights, getInsightsForLead, saveAIInsight } from './insights'
 export { getCampaigns, updateCampaign, createCampaign, deleteCampaign } from './campaigns'
 export { saveMeetingPrep, getMeetingPrep } from './meeting-prep'

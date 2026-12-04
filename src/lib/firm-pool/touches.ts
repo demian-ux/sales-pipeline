@@ -9,7 +9,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getInteractions, getLeads } from '@/lib/sheets'
-import { normalizeEntity } from '@/lib/discoveries/engagement'
+import { firmsByLead } from './relationship'
 
 export interface FirmTouchRef {
   firm_id: string
@@ -20,12 +20,15 @@ export interface FirmTouchRef {
 export interface LastTouches {
   // firm_id → ISO timestamp of the latest touch
   byFirm: Map<string, string>
+  // firm_id → mails sent to people at the firm (outbound Email interactions)
+  mailsByFirm: Map<string, number>
   // false when the Sheets interactions could not be read
   complete: boolean
 }
 
 export async function loadLastTouches(supabase: SupabaseClient, firms: readonly FirmTouchRef[]): Promise<LastTouches> {
   const byFirm = new Map<string, string>()
+  const mailsByFirm = new Map<string, number>()
   const bump = (firmId: string, at?: string | null) => {
     if (!at) return
     const iso = new Date(at)
@@ -49,27 +52,21 @@ export async function loadLastTouches(supabase: SupabaseClient, firms: readonly 
   let complete = true
   try {
     const [leads, interactions] = await Promise.all([getLeads(), getInteractions()])
-    const firmByCompany = new Map<string, string>()
-    const firmByName = new Map<string, string>()
+    const firmsOf = firmsByLead(firms, leads)
+    const firmByCompany = new Map<string, string[]>()
     for (const f of firms) {
-      if (f.linked_company_id) firmByCompany.set(f.linked_company_id, f.firm_id)
-      const key = normalizeEntity(f.name)
-      if (key) firmByName.set(key, f.firm_id)
-    }
-    const firmByLead = new Map<string, string>()
-    for (const l of leads) {
-      const firmId =
-        (l.company_id && firmByCompany.get(l.company_id)) ||
-        (l.company_name && firmByName.get(normalizeEntity(l.company_name)))
-      if (firmId) firmByLead.set(l.lead_id, firmId)
+      if (f.linked_company_id) firmByCompany.set(f.linked_company_id, [...(firmByCompany.get(f.linked_company_id) ?? []), f.firm_id])
     }
     for (const i of interactions) {
-      const firmId = firmByLead.get(i.lead_id) ?? (i.company_id ? firmByCompany.get(i.company_id) : undefined)
-      if (firmId) bump(firmId, i.sent_at || i.created_at)
+      const firmIds = firmsOf.get(i.lead_id) ?? (i.company_id ? firmByCompany.get(i.company_id) : undefined) ?? []
+      for (const firmId of firmIds) {
+        bump(firmId, i.sent_at || i.created_at)
+        if (i.channel === 'Email' && i.direction === 'Outbound') mailsByFirm.set(firmId, (mailsByFirm.get(firmId) ?? 0) + 1)
+      }
     }
   } catch {
     complete = false
   }
 
-  return { byFirm, complete }
+  return { byFirm, mailsByFirm, complete }
 }

@@ -234,6 +234,44 @@ export async function bulkUpdateLeads(
   return { updated, not_found: leadIds.filter((id) => !updatedSet.has(id)) }
 }
 
+// Different field updates per lead, in one tab read and one batchUpdate per
+// 2,000 cells. Used by the sent-mail pass, where each lead gets its own
+// last_touch_date. Returns the ids not found and the fields the tab has no
+// column for (those values were NOT written).
+export async function updateLeadsFields(
+  updatesByLead: ReadonlyMap<string, Partial<Lead>>,
+): Promise<{ updated: string[]; not_found: string[]; unwritten: string[] }> {
+  if (updatesByLead.size === 0) return { updated: [], not_found: [], unwritten: [] }
+  const nowIso = new Date().toISOString()
+
+  if (USE_MOCK) {
+    for (const [id, fields] of updatesByLead) {
+      sessionCache.leadUpdates[id] = { ...(sessionCache.leadUpdates[id] ?? {}), ...fields, updated_at: nowIso }
+    }
+    return { updated: [...updatesByLead.keys()], not_found: [], unwritten: [] }
+  }
+
+  const rows = await readTab(TAB, { fresh: true })
+  if (rows.length < 2) return { updated: [], not_found: [...updatesByLead.keys()], unwritten: [] }
+  const headers = rows[0]
+  const cells: { tab: string; row: number; col: string; value: string }[] = []
+  const updated: string[] = []
+  const unwritten = new Set<string>()
+  for (let i = 1; i < rows.length; i++) {
+    const fields = updatesByLead.get(rows[i][0])
+    if (!fields) continue
+    updated.push(rows[i][0])
+    for (const [key, val] of Object.entries({ ...fields, updated_at: nowIso })) {
+      const colIdx = headers.indexOf(key)
+      if (colIdx >= 0) cells.push({ tab: TAB, row: i + 1, col: columnIndexToLetter(colIdx), value: String(val ?? '') })
+      else unwritten.add(key)
+    }
+  }
+  for (let i = 0; i < cells.length; i += 2000) await batchUpdateCells(cells.slice(i, i + 2000))
+  const done = new Set(updated)
+  return { updated, not_found: [...updatesByLead.keys()].filter((id) => !done.has(id)), unwritten: [...unwritten] }
+}
+
 // Set the same campaign_id (or null/'' to unassign) on N leads in one
 // batchUpdate. Touches only the campaign_id + updated_at cells per row —
 // much faster than N updateLead() calls (which each re-read the whole tab).
