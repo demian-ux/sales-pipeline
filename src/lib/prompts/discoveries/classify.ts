@@ -2,7 +2,7 @@
 // (more expensive) deep-analysis pass.
 
 import { z } from 'zod'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { parseJson, extractText, ClaudeParseError } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import { env } from '@/lib/env'
@@ -33,6 +33,8 @@ Use should_analyze = true when the title/snippet suggests any plausible developm
 
 Use should_analyze = false only when the article is clearly unrelated, stale commentary without project/business signal, sports, entertainment, celebrity, weather, pure politics, health, generic finance, or market news with no built-environment angle.
 
+A signal is a specific building, site or programme with work still ahead: something that is going to be designed, built, renovated, converted, branded or sold. An article that is merely ABOUT the real estate, hospitality or design industry is not a signal. Use should_analyze = false for people news (appointments, promotions, departures, profiles, interviews, awards), lawsuits, crime and enforcement, tenant leases and renewals in existing buildings, the sale or listing of a single existing home, brokerage or company mergers, rankings, listicles, year-in-review and outlook pieces, opinion and advice columns, and product or software announcements — unless the text also describes a specific project with work still ahead.
+
 ━━━ GEOGRAPHY GATE ━━━
 
 Scope is decided by where the FIRMS are, not where the project is. The tool's user writes to design and development firms based in ${FOCUS_FIRM_GEO_DESCRIPTION}, and those firms mostly design projects in other cities. In-scope project locations: ${PROJECT_SCOPE_DESCRIPTION}.
@@ -43,7 +45,7 @@ Use should_analyze = false on geography only when BOTH hold: the project is clea
 
 When the location is unclear, unstated, or the story spans both in-scope and out-of-scope places, do NOT reject on geography.
 
-When unsure, choose should_analyze = true.`
+When unsure whether the article describes such a project, choose should_analyze = true.`
 
 function userPrompt(title: string, content: string, url: string): string {
   return `Classify this article for whether it deserves full analysis.
@@ -51,7 +53,7 @@ function userPrompt(title: string, content: string, url: string): string {
 Title: ${title}
 URL: ${url}
 Snippet:
-${content.slice(0, 1200)}
+${content.slice(0, env.ARTICLE_MAX_CHARS)}
 
 Return this exact JSON shape:
 {
@@ -75,7 +77,7 @@ export async function classifyArticle(
     const response = await withTimeout(
       ai.messages.create({
         model: classifierModel,
-        max_tokens: 300,
+        max_tokens: 300 + THINKING_HEADROOM,
         system: SYSTEM,
         messages: [{ role: 'user', content: userPrompt(title, content, url) }],
       }),

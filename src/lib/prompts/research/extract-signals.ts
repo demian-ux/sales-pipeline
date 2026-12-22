@@ -4,7 +4,7 @@ import type {
   ResearchFinding,
   ResearchExtractionOutput,
 } from '@/lib/types'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { parseJson, extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import { BRAND_VOICE } from '@/lib/prompts/brand'
@@ -91,7 +91,7 @@ Only include opportunities with genuine why-now signals. Return an empty array i
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 3000,
+      max_tokens: 3000 + THINKING_HEADROOM,
       system: BRAND_VOICE,
       messages: [{ role: 'user', content: prompt }],
     }),

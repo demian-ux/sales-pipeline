@@ -22,8 +22,11 @@ export interface CostEstimate {
 const TAVILY_CREDIT_PRICE_USD = 0.008
 
 // Per-MTok USD prices (verified 2026-06: Opus 4.5+ is $5/$25; Haiku 4.5 is
-// $1/$5; Sonnet 4.x is $3/$15).
+// $1/$5; Sonnet 4.x is $3/$15. Verified 2026-12: Sonnet 5.6 is $2/$10; Haiku
+// 5.5 is $0.10/$0.50 for prompts up to 100k tokens).
 const MODEL_PRICES_PER_MILLION: Record<string, { input: number; output: number }> = {
+  'claude-sonnet-5-6':       { input: 2,   output: 10 },
+  'claude-haiku-5-5':        { input: 0.1, output: 0.5 },
   'claude-opus-4-8':         { input: 5,   output: 25 },
   'claude-opus-4-7':         { input: 5,   output: 25 },
   'claude-opus-4-6':         { input: 5,   output: 25 },

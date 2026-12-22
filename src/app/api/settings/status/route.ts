@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { env } from '@/lib/env'
 
 function maskKey(key?: string): string {
   if (!key) return ''
@@ -21,7 +22,7 @@ export async function GET() {
     try {
       const client = new Anthropic({ apiKey: anthropicKey })
       await client.messages.create({
-        model: 'claude-haiku-4-5-20251001',
+        model: env.ANTHROPIC_CLASSIFIER_MODEL,
         max_tokens: 10,
         messages: [{ role: 'user', content: 'ping' }],
       })

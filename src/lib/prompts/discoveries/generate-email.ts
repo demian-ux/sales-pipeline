@@ -3,7 +3,7 @@
 // the model to bluff the "why now"), and an explicit sequence position
 // instead of always assuming a letter was already sent.
 
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import {
@@ -43,7 +43,7 @@ Write the email now:`
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 512,
+      max_tokens: 512 + THINKING_HEADROOM,
       system: BRAND_VOICE,
       messages: [{ role: 'user', content: prompt }],
     }),

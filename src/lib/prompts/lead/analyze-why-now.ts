@@ -7,7 +7,7 @@ import type {
   Opportunity,
   LeadAnalysisOutput,
 } from '@/lib/types'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { parseJson, extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import { BRAND_VOICE } from '@/lib/prompts/brand'
@@ -53,7 +53,7 @@ confidence: 0-100 integer. How confident are you that now is the right moment to
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 2500,
+      max_tokens: 2500 + THINKING_HEADROOM,
       system: BRAND_VOICE,
       messages: [{ role: 'user', content: prompt }],
     }),

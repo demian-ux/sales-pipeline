@@ -13,10 +13,10 @@ import { z } from 'zod'
 const schema = z.object({
   // Anthropic
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
-  ANTHROPIC_MODEL: z.string().default('claude-sonnet-4-6'),
-  // Cheap tier for the yes/no article triage — ~3× cheaper than Sonnet for a
+  ANTHROPIC_MODEL: z.string().default('claude-sonnet-5-6'),
+  // Cheap tier for the yes/no article triage — ~20× cheaper than Sonnet for a
   // binary gate. Deep analysis still uses ANTHROPIC_MODEL.
-  ANTHROPIC_CLASSIFIER_MODEL: z.string().default('claude-haiku-4-5'),
+  ANTHROPIC_CLASSIFIER_MODEL: z.string().default('claude-haiku-5-5'),
   ANTHROPIC_TIMEOUT_MS: z.coerce.number().int().positive().default(90_000),
 
   // Google Sheets (service account)
@@ -55,6 +55,8 @@ const schema = z.object({
   TAVILY_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
   JINA_READER_BASE_URL: z.string().url().default('https://r.jina.ai'),
   JINA_TIMEOUT_MS: z.coerce.number().int().positive().default(25_000),
+  // How much of an article is fetched (Prospecting) and how much of it the
+  // triage and analysis prompts read (Discoveries).
   ARTICLE_MAX_CHARS: z.coerce.number().int().positive().default(20_000),
 
   // Seats worker (Apollo REST — server key, not the OAuth MCP)

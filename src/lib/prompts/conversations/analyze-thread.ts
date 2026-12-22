@@ -3,7 +3,7 @@
 
 import type { Lead, Company } from '@/lib/types'
 import type { ParsedThread, ConversationAnalysis } from '@/lib/gmail/types'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { parseJson, extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 
@@ -72,7 +72,7 @@ export async function analyzeThread(
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 800,
+      max_tokens: 800 + THINKING_HEADROOM,
       system: THREAD_ANALYSIS_SYSTEM,
       messages: [{ role: 'user', content: context }],
     }),

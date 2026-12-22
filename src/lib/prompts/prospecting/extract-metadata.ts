@@ -2,7 +2,7 @@
 // project type, scale, location that feed the downstream Tavily query.
 
 import { z } from 'zod'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { parseJson, extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import type { ProspectingArticle } from '@/lib/types'
@@ -46,8 +46,7 @@ export async function extractArticleMetadata(params: {
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 1024,
-      temperature: 0,
+      max_tokens: 1024 + THINKING_HEADROOM,
       system: SYSTEM,
       messages: [{ role: 'user', content: userPrompt(params.sourceUrl, params.articleText) }],
     }),

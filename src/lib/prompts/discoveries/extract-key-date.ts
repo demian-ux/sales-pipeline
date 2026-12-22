@@ -4,7 +4,7 @@
 // (KEY_DATE_PROMPT); the caller validates the answer with cleanKeyDate().
 
 import { z } from 'zod'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { parseJson, extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import { KEY_DATE_PROMPT, KEY_DATE_JSON } from '@/lib/discoveries/key-date'
@@ -40,7 +40,7 @@ export async function extractKeyDate(title: string, content: string, publishedAt
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 400,
+      max_tokens: 400 + THINKING_HEADROOM,
       system: SYSTEM,
       messages: [
         {

@@ -2,7 +2,8 @@
 // Returns a structured JSON payload that maps onto the `discoveries` table.
 
 import { z } from 'zod'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
+import { env } from '@/lib/env'
 import { parseJson, extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import type {
@@ -303,7 +304,7 @@ Title: ${title}
 URL: ${url}
 Published: ${publishedAt ? publishedAt.slice(0, 10) : 'unknown'}
 Content:
-${content.slice(0, 4000)}
+${content.slice(0, env.ARTICLE_MAX_CHARS)}
 
 Return this exact JSON structure (replace descriptions with actual values):
 {
@@ -478,14 +479,14 @@ export async function analyzeArticle(
       'analyzeArticle',
     )
 
-  let response = await call(3000)
+  let response = await call(3000 + THINKING_HEADROOM)
   if (response.stop_reason === 'max_tokens') {
     // Truncated JSON would otherwise be "repaired" by jsonrepair into
     // valid-but-incomplete data. Retry once with more headroom.
-    console.warn('[analyzeArticle] response truncated at 3000 tokens — retrying with 4500')
-    response = await call(4500)
+    console.warn('[analyzeArticle] response truncated — retrying with more room')
+    response = await call(4500 + THINKING_HEADROOM)
     if (response.stop_reason === 'max_tokens') {
-      throw new Error('analysis truncated even at 4500 max_tokens')
+      throw new Error('analysis truncated even after the retry')
     }
   }
 

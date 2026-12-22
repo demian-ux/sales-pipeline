@@ -3,7 +3,7 @@
 // only; sending is always manual). Receives real signal context and an
 // explicit sequence position instead of assuming prior letter + email.
 
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import {
@@ -42,7 +42,7 @@ Write the message now (nothing else):`
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 256,
+      max_tokens: 256 + THINKING_HEADROOM,
       system: BRAND_VOICE,
       messages: [{ role: 'user', content: prompt }],
     }),

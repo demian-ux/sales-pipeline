@@ -6,7 +6,7 @@ import type {
   Opportunity,
   LinkedInStrategyOutput,
 } from '@/lib/types'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { parseJson, extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import { BRAND_VOICE } from '@/lib/prompts/brand'
@@ -64,7 +64,7 @@ confidence: 0-100 integer.`
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 1500,
+      max_tokens: 1500 + THINKING_HEADROOM,
       system: BRAND_VOICE,
       messages: [{ role: 'user', content: prompt }],
     }),

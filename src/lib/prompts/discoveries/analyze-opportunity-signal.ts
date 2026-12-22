@@ -13,7 +13,8 @@
 // itself is computed deterministically in lib/discoveries/opportunity-score.ts.
 
 import { z } from 'zod'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
+import { env } from '@/lib/env'
 import { parseJson, extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import {
@@ -205,7 +206,7 @@ Title: ${title}
 URL: ${url}
 Published: ${publishedAt ? publishedAt.slice(0, 10) : 'unknown'}
 Content:
-${content.slice(0, 4000)}
+${content.slice(0, env.ARTICLE_MAX_CHARS)}
 
 Return this exact JSON structure (replace descriptions with actual values):
 {
@@ -338,12 +339,12 @@ export async function analyzeOpportunitySignal(
       'analyzeOpportunitySignal',
     )
 
-  let response = await call(3000)
+  let response = await call(3000 + THINKING_HEADROOM)
   if (response.stop_reason === 'max_tokens') {
-    console.warn('[analyzeOpportunitySignal] response truncated at 3000 tokens — retrying with 4500')
-    response = await call(4500)
+    console.warn('[analyzeOpportunitySignal] response truncated — retrying with more room')
+    response = await call(4500 + THINKING_HEADROOM)
     if (response.stop_reason === 'max_tokens') {
-      throw new Error('upstream-signal analysis truncated even at 4500 max_tokens')
+      throw new Error('upstream-signal analysis truncated even after the retry')
     }
   }
 

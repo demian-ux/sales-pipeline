@@ -12,7 +12,7 @@ import type {
   Opportunity,
   AIInsight,
 } from '@/lib/types'
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import { BRAND_VOICE, SENDER, senderSignature } from '@/lib/prompts/brand'
@@ -58,7 +58,7 @@ Return ONLY the letter text — no preamble, no commentary.`
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 1024,
+      max_tokens: 1024 + THINKING_HEADROOM,
       system: BRAND_VOICE,
       messages: [{ role: 'user', content: prompt }],
     }),

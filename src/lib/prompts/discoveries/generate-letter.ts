@@ -1,7 +1,7 @@
 // Physical letter generator for a Discovery — 280–350 words, formal, strategic.
 // Signed with the real sender identity (no bracket placeholders to hand-edit).
 
-import { ai, MODEL, requireAnthropic } from '@/lib/ai/client'
+import { ai, MODEL, THINKING_HEADROOM, requireAnthropic } from '@/lib/ai/client'
 import { extractText } from '@/lib/ai/parse'
 import { withTimeout } from '@/lib/ai/timeout'
 import { BRAND_VOICE, SENDER, senderSignature } from '@/lib/prompts/brand'
@@ -62,7 +62,7 @@ Write the letter now:`
   const response = await withTimeout(
     ai.messages.create({
       model: MODEL,
-      max_tokens: 1024,
+      max_tokens: 1024 + THINKING_HEADROOM,
       system: BRAND_VOICE,
       messages: [{ role: 'user', content: prompt }],
     }),
