@@ -182,7 +182,12 @@ this. Extract these signals literally from the article — do NOT infer the favo
     • application_pending — a formal application/rezoning has been SUBMITTED, not yet approved
     • entitled — a rezoning / site-plan / variance has been GRANTED by a named body (the sweet spot)
     • design_in_hand | sales_launch (actively marketing units) | under_construction | built_stabilized
-    • financing_only — a capital-markets / refinancing / leasing story with no product to market
+    • financing_only — a capital-markets / refinancing / leasing story with no product to market:
+      a loan or refinancing on an EXISTING building, a portfolio recapitalization.
+      A loan for a project still to be built is NOT financing_only: grade the stage the PROJECT is
+      really at (pre_application, application_pending, entitled, design_in_hand, sales_launch when
+      units are already being marketed, under_construction when work has started). signal_type
+      stays "financing" either way.
 - entitlement_evidence: when project_stage is pre_application / application_pending / entitled, state
   WHICH approval body, WHAT was granted or filed, and the SOURCE SENTENCE. null otherwise. If you can
   name no approving body, the stage is pre_application, not entitled.

@@ -16,7 +16,7 @@ import { computeIcpFit, sectorFitFromSector } from './icp'
 import { computeOpportunityScore, fitTierFromScore, briefsStatusToTiming } from './opportunity-score'
 import { segmentToSector, getSegmentConfig } from './opportunity-segments'
 import { geoFit, OUT_OF_GEO_SCORE_CAP, regionToGeo } from './target-geo'
-import { isDropSignalType } from './signal-type'
+import { isDropEvent } from './signal-type'
 import { gate0Reason } from './gate0'
 import { cleanKeyDate, cleanApprovalStage, reasonFirmNames } from './key-date'
 import { aboutNoOne, reasonBlock, selectionBlock, THIN_CONTENT_CHARS } from './reason-rules'
@@ -536,7 +536,9 @@ async function processArticle(article: RawArticleFromRSS, resolvedUrl: string, r
   // policy, roundup, infrastructure, …) is still INSERTED — but as status
   // 'archived' so it's auditable/recoverable in the Archived view — rather than
   // surfacing on the active board. KEEP types stay 'active'.
-  const isDrop = isDropSignalType(analysis.signal_type)
+  // The exception is a loan for a for-sale project that has not started
+  // selling (signal-type.ts).
+  const isDrop = isDropEvent(analysis)
   const status: 'active' | 'archived' = isDrop ? 'archived' : 'active'
 
   // Project-level dedup + reject-resurrection guard. Keyed on the analyzer's

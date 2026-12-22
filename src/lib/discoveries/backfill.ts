@@ -11,7 +11,7 @@ import { computeDiscoveryScore, scoreToTier } from './scoring'
 import { computeIcpFit, sectorFitFromSector } from './icp'
 import { geoFit, OUT_OF_GEO_SCORE_CAP, regionToGeo } from './target-geo'
 import { regateRow } from './gate0'
-import { isDropSignalType } from './signal-type'
+import { isDropEvent } from './signal-type'
 import { makeProjectKey } from './project-key'
 import { loadRelationshipRoster } from './roster-match'
 import { matchEngagement, engagementEntities, type RosterFirm } from './engagement'
@@ -86,7 +86,7 @@ export async function backfillGate(limit = 12, dryRun = false): Promise<GateBack
       // ingestion (Claude sampling) — the explicit prompt + 'other' default make
       // a KEEP→DROP flip rare, and a flipped row only changes status (auditable
       // in Archived), never deleted.
-      const isDrop = isDropSignalType(analysis.signal_type)
+      const isDrop = isDropEvent(analysis)
       const sectorFit = sectorFitFromSector(analysis.sector)
       const icp = computeIcpFit({
         signal_type: analysis.signal_type,

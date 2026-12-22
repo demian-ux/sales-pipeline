@@ -10,6 +10,9 @@
 // week  every article the triage skipped in the window: triage again reading
 //       1,200 characters and reading the stored text, on the old and the
 //       configured triage model. The ones that now pass go through the analysis.
+//   npx tsx --env-file=.env.local scripts/compare-article-reading.ts financing --from=2026-11-30 [--out=<file>]
+// financing  every discovery filed as a loan since the date, analyzed again:
+//       which ones the pre-sale financing rule would keep.
 
 import { writeFileSync } from 'fs'
 import { ai, MODEL } from '@/lib/ai/client'
@@ -19,6 +22,8 @@ import { classifyArticle } from '@/lib/prompts/discoveries/classify'
 import { analyzeArticle } from '@/lib/prompts/discoveries/analyze'
 import { analyzeOpportunitySignal } from '@/lib/prompts/discoveries/analyze-opportunity-signal'
 import { fetchArticleTextWithJina } from '@/lib/prospecting/jinaReader'
+import { isDropEvent, isPreSaleFinancing } from '@/lib/discoveries/signal-type'
+import { reasonBlock } from '@/lib/discoveries/reason-rules'
 
 const OLD_TRIAGE_MODEL = 'claude-haiku-4-5'
 const OLD_TRIAGE_CHARS = 1200
@@ -186,11 +191,42 @@ async function week() {
   }
 }
 
+// Every stored discovery filed as a loan since --from, analyzed again: which
+// ones the pre-sale financing rule (signal-type.ts) would now keep.
+async function financing() {
+  const from = arg('from')
+  if (!from) throw new Error('financing needs --from=YYYY-MM-DD')
+  const { data, error } = await getSupabaseAdmin()
+    .from('discoveries')
+    .select('id,title,source_url,date_published,raw_content,city,tenure,project_stage,created_at')
+    .eq('signal_type', 'financing')
+    .gte('created_at', from)
+    .order('created_at')
+    .limit(500)
+  if (error) throw error
+  const rows = data as Array<{ id: string; title: string; source_url: string; date_published: string | null; raw_content: string | null; city: string | null; tenure: string | null; project_stage: string | null; created_at: string }>
+  const out = await pool(rows, 3, async (r) => {
+    currentLabel = `${r.id}:financing`
+    const base = { id: r.id, day: r.created_at.slice(0, 10), title: r.title.slice(0, 100), city: r.city, was: `${r.tenure}/${r.project_stage}`, kept_on_stored_fields: !isDropEvent({ signal_type: 'financing', tenure: r.tenure, project_stage: r.project_stage }) }
+    try {
+      const a = await analyzeArticle(r.title, r.raw_content ?? '', r.source_url, r.date_published)
+      const firms = a.named_firms.length
+      const kept = !isDropEvent(a)
+      const noReason = reasonBlock({ signal_type: a.signal_type, named_firm_count: firms, thin: a.thin_content || (r.raw_content ?? '').trim().length < 150, incumbent_viz: a.incumbent_viz, project_stage: a.project_stage })
+      return { ...base, now: `${a.signal_type} ${a.tenure}/${a.project_stage}`, tier: a.signal_tier, kept, pre_sale_loan: isPreSaleFinancing(a), no_reason: kept ? noReason : null, developer: a.developer, architect: a.architect, incumbent: a.incumbent_viz }
+    } catch (err) {
+      return { ...base, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  for (const o of out) console.log(JSON.stringify(o))
+  return out
+}
+
 async function main() {
   const mode = args[0]
   console.log(`triage model ${env.ANTHROPIC_CLASSIFIER_MODEL} · analysis model ${MODEL} · reads up to ${env.ARTICLE_MAX_CHARS} chars · timeout ${env.ANTHROPIC_TIMEOUT_MS}ms`)
-  const result = mode === 'long' ? await long() : mode === 'week' ? await week() : null
-  if (!result) throw new Error('usage: compare-article-reading.ts long|week')
+  const result = mode === 'long' ? await long() : mode === 'week' ? await week() : mode === 'financing' ? await financing() : null
+  if (!result) throw new Error('usage: compare-article-reading.ts long|week|financing')
 
   const byModel: Record<string, { calls: number; input: number; output: number; maxMs: number; truncated: number; errors: number }> = {}
   for (const c of calls) {

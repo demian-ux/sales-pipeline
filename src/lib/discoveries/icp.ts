@@ -13,7 +13,7 @@
 // inputs always produce the same tier.
 
 import { geoFit, geoPoints } from './target-geo'
-import { isDropSignalType } from './signal-type'
+import { isDropEvent } from './signal-type'
 import { FIRM_SUBJECT_SIGNAL_TYPES } from './key-date'
 import type {
   Tenure,
@@ -158,7 +158,7 @@ export function computeIcpFit(input: IcpFitInput): IcpFitResult {
     named_firm_geos,
   } = input
 
-  const isOffType = isDropSignalType(signal_type)
+  const isOffType = isDropEvent({ signal_type, tenure, project_stage })
   // commission_won / competition_shortlist are about the FIRM that won or was
   // shortlisted — the offer is capacity for that delivery, whatever the
   // project's tenure or sector. The project-shaped disqualifiers below do not

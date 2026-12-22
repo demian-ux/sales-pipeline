@@ -7,7 +7,7 @@
 // processor and hard-disqualified in icp.ts. Kept in code, not the prompt, so a
 // prompt edit can't silently move the gate. See project_oaki_discovery_icp_scope.
 
-import type { SignalType } from '@/lib/types'
+import type { ProjectStage, SignalType, Tenure } from '@/lib/types'
 
 export const DROP_SIGNAL_TYPES: ReadonlySet<SignalType> = new Set<SignalType>([
   'transaction',
@@ -25,6 +25,43 @@ export const DROP_SIGNAL_TYPES: ReadonlySet<SignalType> = new Set<SignalType>([
 // "default to watchlist when uncertain" posture.
 export function isDropSignalType(signalType: SignalType | string | null | undefined): boolean {
   return !!signalType && DROP_SIGNAL_TYPES.has(signalType as SignalType)
+}
+
+// The one financing story that is not off-scope (Demi, 2026-12-22: "que
+// cuente"): a loan for a project with units FOR SALE that has not started
+// selling. The imagery is still ahead — 146 Biscayne (a $77.5M pre-development
+// loan, 354 branded condos, county approvals pending) was archived for being a
+// loan. Deliberately narrow: for_sale / mixed tenure AND a stage before sales
+// and before construction. A construction loan on a building already going up,
+// a hotel with nothing for sale, a rental and a loan on an existing building
+// stay DROP.
+export const PRE_SALE_STAGES: ReadonlySet<ProjectStage> = new Set<ProjectStage>([
+  'pre_entitlement',
+  'pre_application',
+  'application_pending',
+  'entitled',
+  'entitled_no_design',
+  'design_in_hand',
+])
+
+export interface EventGateInput {
+  signal_type: SignalType | string | null | undefined
+  tenure?: Tenure | string | null
+  project_stage?: ProjectStage | string | null
+}
+
+export function isPreSaleFinancing(input: EventGateInput): boolean {
+  return (
+    input.signal_type === 'financing' &&
+    (input.tenure === 'for_sale' || input.tenure === 'mixed') &&
+    PRE_SALE_STAGES.has(input.project_stage as ProjectStage)
+  )
+}
+
+// The event-type gate as the processor and the ICP axis apply it: a DROP type,
+// except the pre-sale financing above.
+export function isDropEvent(input: EventGateInput): boolean {
+  return isDropSignalType(input.signal_type) && !isPreSaleFinancing(input)
 }
 
 // Short labels for the board card + filter. Only the KEEP types and a couple of

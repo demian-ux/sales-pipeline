@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { cleanKeyDate, cleanApprovalStage, reasonFirmNames } from '../src/lib/discoveries/key-date'
-import { isDropSignalType, KEEP_SIGNAL_TYPES, SIGNAL_TYPE_LABELS } from '../src/lib/discoveries/signal-type'
+import { isDropEvent, isDropSignalType, isPreSaleFinancing, KEEP_SIGNAL_TYPES, SIGNAL_TYPE_LABELS } from '../src/lib/discoveries/signal-type'
 import { computeIcpFit, type IcpFitInput } from '../src/lib/discoveries/icp'
 import { gate0Reason } from '../src/lib/discoveries/gate0'
 
@@ -70,6 +70,24 @@ test('the four new signal types are KEEP, labelled and on the board filter', () 
   }
   // The brokerage story with no building is still dropped.
   assert.equal(isDropSignalType('corporate_pr'), true)
+})
+
+test('a loan for a for-sale project that is not selling yet is not dropped', () => {
+  // 146 Biscayne: pre-development loan, condos for sale, approvals pending.
+  const biscayne = { signal_type: 'financing', tenure: 'for_sale', project_stage: 'application_pending' }
+  assert.equal(isPreSaleFinancing(biscayne), true)
+  assert.equal(isDropEvent(biscayne), false)
+  assert.equal(isDropEvent({ signal_type: 'financing', tenure: 'mixed', project_stage: 'design_in_hand' }), false)
+  // Still dropped: a rental, a hotel with nothing for sale, a refinancing, a
+  // building already selling, going up or finished.
+  assert.equal(isDropEvent({ signal_type: 'financing', tenure: 'rental', project_stage: 'design_in_hand' }), true)
+  assert.equal(isDropEvent({ signal_type: 'financing', tenure: 'unknown', project_stage: 'entitled' }), true)
+  for (const stage of ['financing_only', 'sales_launch', 'under_construction', 'built_stabilized']) {
+    assert.equal(isDropEvent({ signal_type: 'financing', tenure: 'for_sale', project_stage: stage }), true, stage)
+  }
+  // The other off-scope events are untouched, whatever the project looks like.
+  assert.equal(isDropEvent({ signal_type: 'transaction', tenure: 'for_sale', project_stage: 'entitled' }), true)
+  assert.equal(isDropEvent({ signal_type: 'new_development', tenure: 'rental', project_stage: 'financing_only' }), false)
 })
 
 const NAMED = [
